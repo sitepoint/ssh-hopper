@@ -9,6 +9,11 @@ geti tools. Changes from those:
 
 ### Changed
 
+- Each source chooses how far to trust host keys: `host_keys =
+  "console"` (the default), `"console-strict"` (refuse hosts whose keys
+  are unknown) or `"off"`.
+- A console found without keys long after launch is not asked again
+  until the instance is restarted.
 - Host names may not hold a dot unless a source's `allowed_names`
   allows it, so a Name tag can't pose as a real domain.
 - `host_template` builds host names from `{name}`, `{instance_id}` and
