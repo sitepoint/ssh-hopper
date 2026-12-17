@@ -58,6 +58,11 @@ class Hopper:
     ) -> FakeEC2Client:
         """Run "ssh-hopper refresh" and return the fake client it used"""
         client = self.use_ec2(client_class(list(instances), consoles))
+        self.refresh(profile)
+        return client
+
+    def refresh(self, profile: str | None = None) -> None:
+        """Run "ssh-hopper refresh", against whatever EC2 API is set up"""
         self.monkeypatch.setattr(
             sys,
             "argv",
@@ -76,7 +81,6 @@ class Hopper:
             + (["-P", profile] if profile else []),
         )
         cli.main()
-        return client
 
     def known_host_lines(self) -> list[str]:
         """Return the entries in the known hosts file ssh-hopper wrote"""

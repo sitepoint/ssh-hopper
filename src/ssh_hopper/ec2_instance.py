@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime
 import os
 import re
-import sys
 from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -137,26 +136,13 @@ class EC2Instance:
             "AWS_ACCESS_KEY_ID" in os.environ
             and "AWS_SECRET_ACCESS_KEY" in os.environ
         )
-        session = None
-
         # Get session.  With no profile named, as for `list` without -p,
-        # boto3 finds credentials as it usually does.
+        # boto3 finds credentials as it usually does.  A profile that
+        # doesn't exist raises ProfileNotFound once it is used.
         if env_creds or profile is None:
             session = botocore.session.Session()
-        elif (
-            profile
-            and profile in botocore.session.Session().available_profiles
-        ):
-            session = botocore.session.Session(profile=profile)
         else:
-            append_error = ""
-            if profile:
-                append_error = f" for profile {profile}"
-            print(
-                f"Error: No credentials found{append_error}.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            session = botocore.session.Session(profile=profile)
 
         # Set region
         if region is None:
@@ -167,22 +153,11 @@ class EC2Instance:
             raise botocore.exceptions.NoRegionError()
         session.set_config_variable("region", region)
 
-        try:
-            session_cache_dir = str(Path("~/.aws/cli/cache").expanduser())
-            json_cache = JSONFileCache(session_cache_dir)
-            session.get_component("credential_provider").get_provider(
-                "assume-role"
-            ).cache = json_cache
-            boto3_session = boto3.Session(botocore_session=session)
-        except botocore.exceptions.ProfileNotFound as error:
-            print(
-                (
-                    f"{error}.\nPlease check your ~/.aws/config file (or "
-                    "equivalent)."
-                ),
-                file=sys.stderr,
-            )
-            sys.exit(1)
+        session_cache_dir = str(Path("~/.aws/cli/cache").expanduser())
+        session.get_component("credential_provider").get_provider(
+            "assume-role"
+        ).cache = JSONFileCache(session_cache_dir)
+        boto3_session = boto3.Session(botocore_session=session)
         return boto3_session.client("ec2")
 
     def get_name_ip_map(

@@ -11,6 +11,7 @@ import sys
 import botocore.exceptions
 
 from ssh_hopper import __version__, listing, refresh
+from ssh_hopper.errors import HopperError
 
 COMMANDS = {
     "refresh": (
@@ -40,11 +41,14 @@ def main() -> None:
     try:
         COMMANDS[args.command][0].run(args)
     except (
-        botocore.exceptions.EndpointConnectionError,
-        botocore.exceptions.NoCredentialsError,
-        botocore.exceptions.NoRegionError,
+        HopperError,
+        botocore.exceptions.BotoCoreError,
+        botocore.exceptions.ClientError,
     ) as err:
-        print(err, file=sys.stderr)
+        # Failures with a known cause: AWS refusing a request, missing or
+        # expired credentials, no region, no connection.  What botocore
+        # says is clear enough without a traceback.
+        print(f"ssh-hopper: {err}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         print("\nAborting.", file=sys.stderr)
