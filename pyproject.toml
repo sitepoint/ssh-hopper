@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ssh-hopper"
+dynamic = ["version"]
+description = "Generate an SSH client configuration, with trusted host keys, for your EC2 instances."
+readme = "README.md"
+requires-python = ">= 3.11"
+license = "GPL-3.0-or-later"
+license-files = ["COPYING"]
+dependencies = [
+  "boto3",
+]
+authors = [
+  {name = "Adam Bolte", email = "adam.bolte@sitepoint.com"},
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: System :: Networking",
+  "Topic :: System :: Systems Administration",
+]
+
+[project.scripts]
+ssh-hopper = "ssh_hopper.cli:main"
+
+[tool.hatch.version]
+path = "src/ssh_hopper/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ssh_hopper"]
+
+[tool.hatch.envs.hatch-test]
+extra-dependencies = [
+  "pytest",
+]
+
+[[tool.hatch.envs.hatch-test.matrix]]
+python = ["3.13"]
