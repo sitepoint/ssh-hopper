@@ -24,7 +24,7 @@ from ssh_hopper.host_map import HostMap
 
 if TYPE_CHECKING:
     from mypy_boto3_ec2 import EC2Client
-    from mypy_boto3_ec2.type_defs import ReservationTypeDef, TagTypeDef
+    from mypy_boto3_ec2.type_defs import InstanceTypeDef, TagTypeDef
 
 # An instance's details as `list` prints them, by column.
 InstanceDetails = dict[str, str]
@@ -38,7 +38,7 @@ class EC2Instance:
     ) -> None:
         """Initialise variables"""
         self.ec2 = self.ec2_connect(profile=profile, region=region)
-        self.reservations: list[ReservationTypeDef] | None = None
+        self.instances: list[InstanceTypeDef] | None = None
 
     @staticmethod
     def natural_sort_key(str_for_sort: str) -> list[int | str]:
@@ -76,34 +76,28 @@ class EC2Instance:
                     return tag.get("Value")
         return None
 
-    def _update_reservations(self) -> None:
-        """Update EC2 reservation cache"""
-        self.reservations = self.ec2.describe_instances().get(
-            "Reservations", []
-        )
-
-    def _get_reservations(
-        self,
-        instance_ids: Collection[str] | None = None,
-        refresh: bool = False,
-    ) -> list[ReservationTypeDef]:
-        """Return EC2 reservations, from cache if possible"""
-        if refresh or not self.reservations:
-            self._update_reservations()
-        reservations = self.reservations or []
-        if instance_ids:
-            return [
-                i
-                for i in reservations
-                if i["Instances"][0]["InstanceId"] in instance_ids
-            ]
-        return list(reservations)
+    def _describe_instances(self) -> list[InstanceTypeDef]:
+        """Return every instance, from the EC2 API on the first call"""
+        if self.instances is None:
+            self.instances = []
+            next_token = ""
+            while True:
+                response = (
+                    self.ec2.describe_instances(NextToken=next_token)
+                    if next_token
+                    else self.ec2.describe_instances()
+                )
+                for reservation in response.get("Reservations", []):
+                    self.instances.extend(reservation.get("Instances", []))
+                next_token = response.get("NextToken", "")
+                if not next_token:
+                    break
+        return self.instances
 
     def get_instances(
         self,
         instance_ids: Collection[str] | None = None,
         ignore_list: Mapping[str, str] | None = None,
-        refresh: bool = False,
     ) -> dict[str, InstanceDetails]:
         """Return printable data for requested instances, by instance ID
 
@@ -112,17 +106,11 @@ class EC2Instance:
         results: dict[str, InstanceDetails] = {}
         if ignore_list is None:
             ignore_list = {}
-        try:
-            instances = [
-                i["Instances"][0]
-                for i in self._get_reservations(instance_ids, refresh=refresh)
-            ]
-        except (IndexError, KeyError):
-            print(
-                "Instance information absent from AWS reservations response",
-                file=sys.stderr,
-            )
-            raise
+        instances = [
+            instance
+            for instance in self._describe_instances()
+            if not instance_ids or instance["InstanceId"] in instance_ids
+        ]
         for instance in instances:
             result = {
                 "name": self._tag_value_lookup("Name", instance.get("Tags"))

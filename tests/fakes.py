@@ -68,14 +68,34 @@ class FakeEC2Client:
         self,
         instances: list[dict[str, Any]],
         consoles: dict[str, str] | None = None,
+        instances_per_reservation: int = 1,
+        reservations_per_page: int | None = None,
     ) -> None:
+        self.reservations_per_page = reservations_per_page
         self.instances = instances
+        self.instances_per_reservation = instances_per_reservation
         self.consoles = consoles or {}
         self.console_requests: list[str] = []
 
-    def describe_instances(self, **_filters: Any) -> dict[str, Any]:
-        """Report every instance, each in a reservation of its own"""
-        return {"Reservations": [{"Instances": [i]} for i in self.instances]}
+    def describe_instances(self, **request: Any) -> dict[str, Any]:
+        """Report every instance, grouped into reservations
+
+        As EC2 does, a long list is split into pages, each but the last
+        giving a NextToken to ask for the next with.
+        """
+        size = self.instances_per_reservation
+        reservations = [
+            {"Instances": self.instances[start : start + size]}
+            for start in range(0, len(self.instances), size)
+        ]
+        if self.reservations_per_page is None:
+            return {"Reservations": reservations}
+        start = int(request.get("NextToken", "0"))
+        end = start + self.reservations_per_page
+        response: dict[str, Any] = {"Reservations": reservations[start:end]}
+        if end < len(reservations):
+            response["NextToken"] = str(end)
+        return response
 
     def get_console_output(self, **request: Any) -> dict[str, Any]:
         """Report an instance's console output, if it has any"""
