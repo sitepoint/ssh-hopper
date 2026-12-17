@@ -15,7 +15,6 @@ top of ~/.ssh/config includes them all:
 
 import argparse
 import datetime
-import os
 import re
 import sys
 from collections.abc import Iterable
@@ -24,15 +23,8 @@ from pathlib import Path
 
 import botocore.exceptions
 
-from ssh_hopper import clock
-from ssh_hopper.config import (
-    Config,
-    Override,
-    Source,
-    default_directory,
-    load,
-)
-from ssh_hopper.errors import HopperError
+from ssh_hopper import clock, options
+from ssh_hopper.config import Config, Override, Source
 from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
@@ -48,50 +40,7 @@ HOST_LINE = re.compile(r"Host (\S+)$")
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the refresh subcommand's arguments to parser"""
-    parser.add_argument(
-        "-d",
-        "--directory",
-        type=Path,
-        default=None,
-        help=(
-            "the config directory, holding config.toml "
-            "(default: ~/.config/ssh-hopper)"
-        ),
-    )
-    parser.add_argument(
-        "-S",
-        "--source",
-        action="append",
-        dest="sources",
-        metavar="NAME",
-        help=(
-            "refresh only this source; may be given more than once "
-            "(default: $SSH_HOPPER_SOURCE, a comma-separated list, or "
-            "else every source)"
-        ),
-    )
-
-
-def chosen_sources(config: Config, names: Iterable[str]) -> list[Source]:
-    """Return the sources named, or every source when none are"""
-    names = list(names)
-    if not names:
-        return list(config.sources)
-    known = {source.name: source for source in config.sources}
-    for name in names:
-        if name not in known:
-            raise HopperError(f"no source is named {name!r}")
-    return [known[name] for name in dict.fromkeys(names)]
-
-
-def source_names(args: argparse.Namespace) -> list[str]:
-    """Return the sources asked for with -S, or $SSH_HOPPER_SOURCE"""
-    if args.sources:
-        return list(args.sources)
-    from_environment = os.environ.get("SSH_HOPPER_SOURCE", "")
-    return [
-        name.strip() for name in from_environment.split(",") if name.strip()
-    ]
+    options.add_arguments(parser, "refresh")
 
 
 def written_hosts(path: Path) -> list[str]:
@@ -273,8 +222,8 @@ def remove_unconfigured(config: Config) -> None:
 
 def run(args: argparse.Namespace) -> None:
     """Write each source's SSH configuration and known hosts file"""
-    config = load(args.directory or default_directory())
-    sources = chosen_sources(config, source_names(args))
+    config = options.load_config(args)
+    sources = options.chosen_sources(args, config)
     refreshes = gather(sources, config.overrides)
 
     # Names are checked across every source, including those not
