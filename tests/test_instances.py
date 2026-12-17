@@ -23,9 +23,12 @@ def test_every_instance_in_a_reservation_is_found(use_ec2: UseEC2) -> None:
         )
     )
 
-    hosts = EC2Instance(profile="prod").get_name_ip_map()
+    hosts = EC2Instance(profile="prod").get_hosts()
 
-    assert sorted(hosts) == ["web0.example.internal", "web1.example.internal"]
+    assert [name for name, _ in hosts] == [
+        "web0.example.internal",
+        "web1.example.internal",
+    ]
 
 
 def test_instances_on_later_pages_are_found(use_ec2: UseEC2) -> None:
@@ -40,9 +43,9 @@ def test_instances_on_later_pages_are_found(use_ec2: UseEC2) -> None:
         )
     )
 
-    hosts = EC2Instance(profile="prod").get_name_ip_map()
+    hosts = EC2Instance(profile="prod").get_hosts()
 
-    assert sorted(hosts) == [f"web{n}.example" for n in range(5)]
+    assert [name for name, _ in hosts] == [f"web{n}.example" for n in range(5)]
 
 
 def test_an_instance_without_private_dns_is_reached_by_its_ip(
@@ -53,9 +56,9 @@ def test_an_instance_without_private_dns_is_reached_by_its_ip(
     instance["PrivateIpAddress"] = "10.0.1.99"
     use_ec2(FakeEC2Client([instance]))
 
-    hosts = EC2Instance(profile="prod").get_name_ip_map()
+    hosts = EC2Instance(profile="prod").get_hosts()
 
-    assert hosts["web0.example"]["Hostname"] == "10.0.1.99"
+    assert dict(hosts)["web0.example"]["Hostname"] == "10.0.1.99"
 
 
 def test_refresh_covers_running_and_stopped_instances_only(

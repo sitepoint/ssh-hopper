@@ -17,11 +17,11 @@ import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import botocore.exceptions
 
-from ssh_hopper.actions import generate_host_ssh_configs, write_ssh_config
+from ssh_hopper.actions import write_ssh_config
 from ssh_hopper.addendum_config import AddendumConfig
 from ssh_hopper.ec2_instance import EC2Instance
 from ssh_hopper.errors import HopperError
@@ -30,7 +30,21 @@ from ssh_hopper.host_keys import (
     read_known_hosts,
     write_known_hosts,
 )
-from ssh_hopper.host_map import CaseSensitiveConfigParser, HostMap
+from ssh_hopper.host_map import (
+    CaseSensitiveConfigParser,
+    HostMap,
+    HostSettings,
+)
+from ssh_hopper.host_names import select_hosts
+
+
+class Candidate(NamedTuple):
+    """A host that may be written, and the account it was found in"""
+
+    name: str
+    settings: HostSettings
+    source: EC2Instance
+
 
 # Instances in other states can't be connected to, and a stopped one can
 # at least be started.
@@ -116,6 +130,7 @@ def parse_config(path: Path) -> CaseSensitiveConfigParser:
     """Parse the configuration file"""
     config = CaseSensitiveConfigParser()
     config.read(path)
+    config.check_values()
     return config
 
 
@@ -152,36 +167,67 @@ def add_host_keys(
             settings["GlobalKnownHostsFile"] = known_hosts_path
 
 
+def gather_candidates(
+    config: CaseSensitiveConfigParser, profile: str | None
+) -> list[Candidate]:
+    """Return the hosts of every profile, or of the one named"""
+    candidates: list[Candidate] = []
+    for section in config.sections():
+        if profile and profile != section:
+            continue
+        ec2_instances = EC2Instance(profile=section)
+        for name, settings in ec2_instances.get_hosts(states=REFRESH_STATES):
+            settings.update(config[section])
+            candidates.append(Candidate(name, settings, ec2_instances))
+    return candidates
+
+
+def by_source(
+    candidates: list[Candidate], hosts: HostMap
+) -> dict[EC2Instance, HostMap]:
+    """Group the selected hosts by the account each was found in"""
+    grouped: dict[EC2Instance, HostMap] = {}
+    for candidate in candidates:
+        if hosts.get(candidate.name) is candidate.settings:
+            grouped.setdefault(candidate.source, {})[
+                candidate.name
+            ] = candidate.settings
+    return grouped
+
+
 def run(args: argparse.Namespace) -> None:
     """Write the SSH configuration and known hosts files"""
 
     resolve_paths(args)
     config = parse_config(args.config)
+    if args.profile and args.profile not in config.sections():
+        raise HopperError(
+            f"{args.config} has no section for profile '{args.profile}'"
+        )
 
-    host_ssh_configs: HostMap = {}
+    # Every profile's hosts are gathered first, so that names can be
+    # checked across all of them before anything more is asked of AWS.
+    candidates = gather_candidates(config, args.profile)
+    host_ssh_configs, warnings = select_hosts(
+        (candidate.name, candidate.settings) for candidate in candidates
+    )
+    for warning in warnings:
+        print(f"ssh-hopper: warning: {warning}", file=sys.stderr)
+
     known_host_keys = read_known_hosts(args.known_hosts)
     # Instance IDs do not say which account they belong to, so only a run
     # covering every account can tell which instances have gone.
     host_keys = dict(known_host_keys) if args.profile else {}
-    sections = config.sections()
-    if args.profile and args.profile not in sections:
-        raise HopperError(
-            f"{args.config} has no section for profile '{args.profile}'"
-        )
-    for section in sections:
-        if args.profile and args.profile != section:
-            continue
-        ec2_instances = EC2Instance(profile=section)
-        host_ip_map = ec2_instances.get_name_ip_map(states=REFRESH_STATES)
+    # Keys are read only for the hosts selected.
+    for ec2_instances, hosts in by_source(
+        candidates, host_ssh_configs
+    ).items():
         add_host_keys(
             ec2_instances,
-            host_ip_map,
+            hosts,
             known_host_keys,
             host_keys,
             args.known_hosts,
-        )
-        host_ssh_configs.update(
-            generate_host_ssh_configs(config[section], host_ip_map)
         )
 
     if args.addendum:

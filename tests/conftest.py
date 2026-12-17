@@ -48,6 +48,8 @@ class Hopper:
         )
         self.ssh_config = tmp_path / "ssh_config"
         self.known_hosts = tmp_path / "known_hosts"
+        # Optional: refresh runs without one until a test writes it.
+        self.addendum = tmp_path / "addendum"
 
     def run(
         self,
@@ -72,7 +74,7 @@ class Hopper:
                 "-c",
                 str(self.config),
                 "-a",
-                str(self.tmp_path / "no-addendum"),
+                str(self.addendum),
                 "-s",
                 str(self.ssh_config),
                 "-k",
