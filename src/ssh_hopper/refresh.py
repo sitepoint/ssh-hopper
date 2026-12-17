@@ -31,11 +31,12 @@ from ssh_hopper.host_keys import (
     parse_console_host_keys,
     read_known_hosts,
     read_no_keys,
+    read_published_generated,
     write_known_hosts,
 )
 from ssh_hopper.host_names import Candidate, name_candidates, select_hosts
 from ssh_hopper.providers import Instance, Provider, SkipSource, for_source
-from ssh_hopper.publishing import fetch
+from ssh_hopper.publishing import check_age, fetch
 
 HOST_LINE = re.compile(r"Host (\S+)$")
 
@@ -119,11 +120,16 @@ class KeyFinder:
         self.no_keys: dict[str, str] = {}
         self.console_readable = refresh.source.host_keys != "off"
         self.published: dict[str, list[str]] = {}
-        if refresh.source.published is not None:
+        # When the published keys last used were made; replaced by this
+        # file's time if it is used.
+        self.published_generated = read_published_generated(known_hosts)
+        settings = refresh.source.published
+        if settings is not None:
             try:
-                self.published = fetch(
-                    refresh.source.published, refresh.provider.read_object
-                ).hosts
+                published = fetch(settings, refresh.provider.read_object)
+                check_age(settings, published, self.published_generated)
+                self.published = published.hosts
+                self.published_generated = published.generated
             except HopperError as error:
                 warn(
                     f"ignoring source {refresh.source.name}'s published "
@@ -214,7 +220,9 @@ def write_source(
         finder.find(candidate.instance)
     keys = finder.keys
     config.known_hosts_directory.mkdir(parents=True, exist_ok=True)
-    write_known_hosts(known_hosts, keys, finder.no_keys)
+    write_known_hosts(
+        known_hosts, keys, finder.no_keys, finder.published_generated
+    )
     entries = [
         host_entry(
             config,

@@ -5,6 +5,7 @@
 
 """Tests for host keys published by someone with console access."""
 
+import datetime
 import http.server
 import json
 import shutil
@@ -18,6 +19,8 @@ from typing import Any
 import pytest
 from conftest import Hop
 from fakes import DB0, ECDSA, ED25519, PROD, WEB0, console_with_keys
+
+from ssh_hopper import clock
 
 
 @pytest.fixture(name="publisher")
@@ -478,3 +481,54 @@ def test_keys_can_be_fetched_from_s3(user: Hop) -> None:
     assert user.refresh() == 0
 
     assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+
+
+@pytest.fixture(name="clock")
+def fixture_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make 2026-12-17 03:00 UTC the time"""
+    monkeypatch.setattr(
+        clock,
+        "now",
+        lambda: datetime.datetime(
+            2026, 12, 17, 3, 0, tzinfo=datetime.timezone.utc
+        ),
+    )
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_file_older_than_one_already_used_is_refused(
+    user: Hop, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An old copy, replayed, could bring back keys since replaced"""
+    path = tmp_path / "keys.json"
+    user.write(PROD + f"host_keys_url = '{path}'\n")
+    publish(path, {"i-0aaaaaaaaaaaaaaa1": [ED25519]}, "2026-12-17T02:00:00Z")
+    user.refresh()
+
+    publish(path, {"i-0bbbbbbbbbbbbbbb2": [ECDSA]}, "2026-12-16T02:00:00Z")
+    user.refresh()
+
+    # web0's keys, from the first file, are kept; db0's, from the
+    # replayed one, are not taken.
+    assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+    assert "older than" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_file_older_than_its_maximum_age_is_refused(
+    user: Hop, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A publisher that stopped publishing is noticed"""
+    path = publish(
+        tmp_path / "keys.json",
+        {"i-0aaaaaaaaaaaaaaa1": [ED25519]},
+        "2026-12-09T02:00:00Z",
+    )
+    user.write(
+        PROD + f"host_keys_url = '{path}'\nhost_keys_max_age_days = 7\n"
+    )
+
+    user.refresh()
+
+    assert not user.known_host_lines("prod")
+    assert "days old" in capsys.readouterr().err

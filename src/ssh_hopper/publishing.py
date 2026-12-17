@@ -12,6 +12,7 @@ local file, HTTPS, or S3 under the user's own credentials), or checked
 against a signature.
 """
 
+import datetime
 import json
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ssh_hopper import clock
 from ssh_hopper.config import PublishedKeys
 from ssh_hopper.errors import HopperError
 
@@ -218,3 +220,41 @@ def fetch(
     data = read_url(settings.url, read_object)
     verify(settings, data, read_object)
     return parse(data, settings.url)
+
+
+def parse_time(value: str, url: str) -> datetime.datetime:
+    """Return a published file's generated time"""
+    try:
+        moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise HopperError(
+            f"{url}: generated is not a time: {value}"
+        ) from error
+    if moment.tzinfo is None:
+        raise HopperError(f"{url}: generated has no time zone: {value}")
+    return moment
+
+
+def check_age(
+    settings: PublishedKeys, published: Published, last_used: str | None
+) -> None:
+    """Refuse a file older than the last one used, or than allowed
+
+    A copy of an old file, replayed, could bring back keys that have
+    since been replaced.
+    """
+    generated = parse_time(published.generated, settings.url)
+    if last_used is not None and generated < parse_time(
+        last_used, "the known hosts file"
+    ):
+        raise HopperError(
+            f"it was made at {published.generated}, older than the one "
+            f"used before, made at {last_used}"
+        )
+    if settings.max_age_days is not None:
+        age = clock.now() - generated
+        if age > datetime.timedelta(days=settings.max_age_days):
+            raise HopperError(
+                f"it is {age.days} days old, more than "
+                f"host_keys_max_age_days ({settings.max_age_days})"
+            )

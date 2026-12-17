@@ -20,6 +20,9 @@ HEADER = (
     "# as HostKeyAlias.\n"
 )
 
+# When the published keys last used were made.
+PUBLISHED = re.compile(r"# published-generated (\S+)")
+
 # A console found without keys, by instance ID and launch time.
 NO_KEYS = re.compile(r"# no-keys (\S+) (\S+)")
 
@@ -94,10 +97,23 @@ def read_no_keys(path: str | PathLike[str]) -> dict[str, str]:
     return no_keys
 
 
+def read_published_generated(path: str | PathLike[str]) -> str | None:
+    """Return when the published keys last used were made, if recorded"""
+    try:
+        with open(path, encoding="utf-8") as file_handler:
+            for line in file_handler:
+                if match := PUBLISHED.fullmatch(line.rstrip("\n")):
+                    return match.group(1)
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def write_known_hosts(
     path: str | PathLike[str],
     host_keys: Mapping[str, list[str]],
     no_keys: Mapping[str, str] | None = None,
+    published_generated: str | None = None,
 ) -> None:
     """Write {instance ID: [keys]} as a known_hosts file
 
@@ -115,5 +131,10 @@ def write_known_hosts(
         + "".join(
             f"# no-keys {instance_id} {launched}\n"
             for instance_id, launched in sorted((no_keys or {}).items())
+        )
+        + (
+            f"# published-generated {published_generated}\n"
+            if published_generated
+            else ""
         ),
     )
