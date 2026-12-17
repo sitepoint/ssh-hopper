@@ -14,6 +14,7 @@ top of ~/.ssh/config includes them all:
 """
 
 import argparse
+import datetime
 import os
 import re
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import botocore.exceptions
 
+from ssh_hopper import clock
 from ssh_hopper.config import (
     Config,
     Override,
@@ -35,10 +37,11 @@ from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
     read_known_hosts,
+    read_no_keys,
     write_known_hosts,
 )
 from ssh_hopper.host_names import Candidate, name_candidates, select_hosts
-from ssh_hopper.providers import Provider, SkipSource, for_source
+from ssh_hopper.providers import Instance, Provider, SkipSource, for_source
 
 HOST_LINE = re.compile(r"Host (\S+)$")
 
@@ -142,35 +145,59 @@ def gather(
     return refreshes
 
 
-def host_keys_for(
-    refresh: Refresh, selected: list[Candidate], known_hosts: Path
-) -> dict[str, list[str]]:
-    """Return the host keys of a source's selected hosts
+# How long after launch cloud-init has surely printed an instance's keys,
+# if it is going to.
+KEYS_PRINTED_WITHIN = datetime.timedelta(minutes=15)
+
+
+class KeyFinder:
+    """Finds the host keys of one source's hosts
 
     Keys already known are kept: cloud-init prints them to the console
-    only on an instance's first boot.  Keys of instances the source no
-    longer has are dropped.
+    only on an instance's first boot.  A console asked long enough after
+    launch to have printed its keys, which had none, is not asked again
+    until the instance is started anew.  Keys and records of instances
+    the source no longer has are dropped.
     """
-    known = read_known_hosts(known_hosts)
-    keys: dict[str, list[str]] = {}
-    console_readable = True
-    for candidate in selected:
-        instance_id = candidate.instance.instance_id
-        found = known.get(instance_id)
-        if not found and console_readable:
-            try:
-                found = parse_console_host_keys(
-                    refresh.provider.console_output(candidate.instance)
-                )
-            except botocore.exceptions.ClientError as error:
-                warn(
-                    f"cannot read host keys from source "
-                    f"{refresh.source.name}'s consoles: {error}"
-                )
-                console_readable = False
+
+    def __init__(self, refresh: Refresh, known_hosts: Path) -> None:
+        self.refresh = refresh
+        self.known = read_known_hosts(known_hosts)
+        self.no_keys_before = read_no_keys(known_hosts)
+        self.keys: dict[str, list[str]] = {}
+        self.no_keys: dict[str, str] = {}
+        self.console_readable = refresh.source.host_keys != "off"
+
+    def find(self, instance: Instance) -> None:
+        """Find one instance's keys, from before or from its console"""
+        instance_id = instance.instance_id
+        if instance_id in self.known:
+            self.keys[instance_id] = self.known[instance_id]
+            return
+        launched = instance.launched.isoformat() if instance.launched else ""
+        if launched and self.no_keys_before.get(instance_id) == launched:
+            self.no_keys[instance_id] = launched
+            return
+        if not self.console_readable:
+            return
+        try:
+            found = parse_console_host_keys(
+                self.refresh.provider.console_output(instance)
+            )
+        except botocore.exceptions.ClientError as error:
+            warn(
+                f"cannot read host keys from source "
+                f"{self.refresh.source.name}'s consoles: {error}"
+            )
+            self.console_readable = False
+            return
         if found:
-            keys[instance_id] = found
-    return keys
+            self.keys[instance_id] = found
+        elif (
+            instance.launched
+            and clock.now() - instance.launched >= KEYS_PRINTED_WITHIN
+        ):
+            self.no_keys[instance_id] = launched
 
 
 def host_entry(
@@ -189,6 +216,8 @@ def host_entry(
     }
     if known_hosts is not None:
         directives["GlobalKnownHostsFile"] = str(known_hosts)
+    if source.host_keys == "console-strict":
+        directives["StrictHostKeyChecking"] = "yes"
     directives.update(config.ssh)
     directives.update(source.ssh)
     for match in config.matches:
@@ -206,9 +235,12 @@ def write_source(
     """Write a source's hosts file and known hosts file"""
     name = refresh.source.name
     known_hosts = config.known_hosts_directory / name
-    keys = host_keys_for(refresh, selected, known_hosts)
+    finder = KeyFinder(refresh, known_hosts)
+    for candidate in selected:
+        finder.find(candidate.instance)
+    keys = finder.keys
     config.known_hosts_directory.mkdir(parents=True, exist_ok=True)
-    write_known_hosts(known_hosts, keys)
+    write_known_hosts(known_hosts, keys, finder.no_keys)
     entries = [
         host_entry(
             config,

@@ -5,6 +5,7 @@
 
 """Host keys that EC2 instances report on their console at first boot"""
 
+import re
 from collections.abc import Mapping
 from os import PathLike
 
@@ -18,6 +19,9 @@ HEADER = (
     "# each run.  Hosts are named by instance ID, which ssh-hopper sets\n"
     "# as HostKeyAlias.\n"
 )
+
+# A console found without keys, by instance ID and launch time.
+NO_KEYS = re.compile(r"# no-keys (\S+) (\S+)")
 
 # DSA keys are absent: OpenSSH no longer accepts them.
 KEY_TYPES = {
@@ -72,10 +76,34 @@ def read_known_hosts(path: str | PathLike[str]) -> dict[str, list[str]]:
     return host_keys
 
 
+def read_no_keys(path: str | PathLike[str]) -> dict[str, str]:
+    """Return {instance ID: launch time} of consoles found without keys
+
+    Each was checked long enough after that launch that cloud-init
+    would have printed its keys by then, so it is not asked again until
+    the instance is started anew.
+    """
+    no_keys = {}
+    try:
+        with open(path, encoding="utf-8") as file_handler:
+            for line in file_handler:
+                if match := NO_KEYS.fullmatch(line.rstrip("\n")):
+                    no_keys[match.group(1)] = match.group(2)
+    except FileNotFoundError:
+        pass
+    return no_keys
+
+
 def write_known_hosts(
-    path: str | PathLike[str], host_keys: Mapping[str, list[str]]
+    path: str | PathLike[str],
+    host_keys: Mapping[str, list[str]],
+    no_keys: Mapping[str, str] | None = None,
 ) -> None:
-    """Write {instance ID: [keys]} as a known_hosts file"""
+    """Write {instance ID: [keys]} as a known_hosts file
+
+    And, as comments SSH ignores, {instance ID: launch time} of the
+    consoles found without keys.
+    """
     write_private(
         path,
         HEADER
@@ -83,5 +111,9 @@ def write_known_hosts(
             f"{instance_id} {key}\n"
             for instance_id, keys in sorted(host_keys.items())
             for key in keys
+        )
+        + "".join(
+            f"# no-keys {instance_id} {launched}\n"
+            for instance_id, launched in sorted((no_keys or {}).items())
         ),
     )

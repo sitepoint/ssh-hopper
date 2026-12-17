@@ -40,6 +40,11 @@ DEFAULT_ALLOWED_NAMES = re.compile(r"[^.]+")
 
 PROVIDERS = ("ec2",)
 
+# How each source's host keys are found: from the console, falling back
+# to asking the user; from the console, refusing hosts whose keys are
+# not known; or not from the console at all.
+HOST_KEY_POLICIES = ("console", "console-strict", "off")
+
 # What a host_template may use.
 TEMPLATE_FIELDS = ("name", "instance_id", "source")
 
@@ -58,6 +63,7 @@ class Source:
     allowed_names: re.Pattern[str] = DEFAULT_ALLOWED_NAMES
     host_template: str = "{name}"
     fallback_template: str | None = None
+    host_keys: str = "console"
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -229,6 +235,7 @@ def read_source(table: Any, where: str) -> Source:
         "allowed_names",
         "host_template",
         "fallback_template",
+        "host_keys",
         "ssh",
     )
     name = reader.required("name")
@@ -243,6 +250,11 @@ def read_source(table: Any, where: str) -> Source:
     filters = table.get("filters", {})
     if not isinstance(filters, dict):
         raise reader.error("filters must be a table")
+    host_keys = reader.string("host_keys", "console") or "console"
+    if host_keys not in HOST_KEY_POLICIES:
+        raise reader.error(
+            "host_keys must be " + ", ".join(map(repr, HOST_KEY_POLICIES))
+        )
     source = Source(
         name=name,
         provider=provider,
@@ -261,6 +273,7 @@ def read_source(table: Any, where: str) -> Source:
             if "fallback_template" in table
             else None
         ),
+        host_keys=host_keys,
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:
