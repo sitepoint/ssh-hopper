@@ -118,3 +118,39 @@ def test_no_pager_is_used_when_output_is_not_a_terminal(
     assert prod.cli("list", "-d", str(prod.directory)) == 0
 
     assert not paged.exists()
+
+
+@pytest.mark.usefixtures("terminal")
+def test_less_quits_at_once_when_the_table_fits_the_screen(
+    prod: Hop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """$PAGER=less is told -FRSX through $LESS, as git tells it -FRX"""
+    seen = tmp_path / "less"
+    monkeypatch.setenv(
+        "PAGER", f"printf %s \"$LESS\" > '{seen}'; cat >/dev/null"
+    )
+    monkeypatch.delenv("SSH_HOPPER_PAGER", raising=False)
+    monkeypatch.delenv("LESS", raising=False)
+    prod.aws.account("prod").add(WEB0)
+
+    assert prod.cli("list", "-d", str(prod.directory)) == 0
+
+    assert seen.read_text(encoding="utf-8") == "FRSX"
+
+
+@pytest.mark.usefixtures("terminal")
+def test_the_user_s_own_less_options_are_kept(
+    prod: Hop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever sets $LESS has chosen how less should behave"""
+    seen = tmp_path / "less"
+    monkeypatch.setenv(
+        "PAGER", f"printf %s \"$LESS\" > '{seen}'; cat >/dev/null"
+    )
+    monkeypatch.delenv("SSH_HOPPER_PAGER", raising=False)
+    monkeypatch.setenv("LESS", "-i")
+    prod.aws.account("prod").add(WEB0)
+
+    assert prod.cli("list", "-d", str(prod.directory)) == 0
+
+    assert seen.read_text(encoding="utf-8") == "-i"

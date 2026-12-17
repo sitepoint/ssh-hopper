@@ -22,9 +22,7 @@ def pager_command() -> str | None:
             command = os.environ[name].strip()
             return None if command in ("", "cat") else command
     if shutil.which("less"):
-        # Quit when it fits on one screen, keep colours, don't wrap, and
-        # leave the output on the screen.
-        return "less -FRSX"
+        return "less"
     if shutil.which("more"):
         return "more"
     return None
@@ -39,8 +37,12 @@ def show(text: str, use_pager: bool = True) -> None:
     sys.stdout.flush()
     # Run through the shell, as git does, so a pager with arguments
     # works as it would at the prompt.
+    # As git does, tell less to quit at once if the text fits the
+    # screen, keep colours, not wrap and leave the text on the screen,
+    # unless the user has said what less should do.
+    environment = {"LESS": "FRSX", **os.environ}
     with subprocess.Popen(
-        command, shell=True, stdin=subprocess.PIPE, text=True
+        command, shell=True, stdin=subprocess.PIPE, text=True, env=environment
     ) as process:
         assert process.stdin is not None
         try:
