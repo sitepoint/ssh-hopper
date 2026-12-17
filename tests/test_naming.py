@@ -85,3 +85,129 @@ def test_a_template_with_an_unknown_field_is_an_error(
     assert prod.run(WEB0) == 1
 
     assert "host_template" in capsys.readouterr().err
+
+
+ODD = make_instance("i-0ddddddddddddddd4", "web server (old)")
+DEFAULT_PROD = '[[source]]\nname = "prod"\naws_profile = "prod"\n'
+
+
+def test_an_override_names_an_instance_by_its_id(prod: Hop) -> None:
+    """The user's choice of name needs no allowed_names to permit it"""
+    prod.write(DEFAULT_PROD + """
+        [[override]]
+        instance_id = "i-0ddddddddddddddd4"
+        host = "old.web"
+        """)
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0", "old.web"]
+
+
+def test_an_override_can_leave_an_instance_out(
+    prod: Hop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Quietly: the user asked for it"""
+    prod.write(
+        DEFAULT_PROD
+        + '[[override]]\ninstance_id = "i-0ddddddddddddddd4"\nskip = true\n'
+    )
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0"]
+    assert not capsys.readouterr().err
+
+
+def test_an_override_can_name_instances_by_their_name_tag(prod: Hop) -> None:
+    """For instances launched often, by someone else, with an odd name"""
+    prod.write(DEFAULT_PROD + """
+        [[override]]
+        source = "prod"
+        name = "web server (old)"
+        host = "web-old"
+        """)
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0", "web-old"]
+
+
+def test_an_override_by_id_wins_over_one_by_name(prod: Hop) -> None:
+    """The narrower choice is the one meant"""
+    prod.write(DEFAULT_PROD + """
+        [[override]]
+        source = "prod"
+        name = "web server (old)"
+        host = "web-old"
+
+        [[override]]
+        instance_id = "i-0ddddddddddddddd4"
+        host = "web-older"
+        """)
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0", "web-older"]
+
+
+def test_an_override_can_add_directives_for_one_instance(prod: Hop) -> None:
+    """They win over every other source of directives"""
+    prod.write(DEFAULT_PROD + """
+        [ssh]
+        User = "admin"
+
+        [[override]]
+        instance_id = "i-0aaaaaaaaaaaaaaa1"
+        ssh = { User = "root" }
+        """)
+
+    prod.run(WEB0)
+
+    assert "User root" in prod.host_block("prod", "web0")
+    assert "User admin" not in prod.host_block("prod", "web0")
+
+
+def test_a_name_override_matching_two_instances_names_neither(
+    prod: Hop,
+) -> None:
+    """They can't both have the one name"""
+    prod.write(DEFAULT_PROD + """
+        [[override]]
+        source = "prod"
+        name = "web server (old)"
+        host = "web-old"
+        """)
+    twin = make_instance("i-0eeeeeeeeeeeeeee5", "web server (old)")
+
+    prod.run(WEB0, ODD, twin)
+
+    assert prod.hosts("prod") == ["web0"]
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ('host = "x"\n', "give either instance_id, or both source and name"),
+        (
+            'instance_id = "i-1"\nsource = "prod"\nname = "x"\nhost = "y"\n',
+            "give either instance_id, or both source and name",
+        ),
+        ('instance_id = "i-1"\n', "give host, skip or ssh"),
+        ('instance_id = "i-1"\nhost = "a b"\n', "host 'a b' must be"),
+        (
+            'source = "staging"\nname = "x"\nhost = "y"\n',
+            "names source 'staging', which is not configured",
+        ),
+        ('instance_id = "i-1"\nskip = "yes"\n', "skip must be true or false"),
+    ],
+)
+def test_override_mistakes_are_reported(
+    prod: Hop, capsys: pytest.CaptureFixture[str], override: str, message: str
+) -> None:
+    """Each names what is wrong, and nothing is written"""
+    prod.write(DEFAULT_PROD + "[[override]]\n" + override)
+
+    assert prod.run(WEB0) == 1
+
+    assert message in capsys.readouterr().err

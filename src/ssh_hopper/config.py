@@ -24,6 +24,10 @@ from typing import Any
 
 from ssh_hopper.errors import HopperError
 
+# What a host name may hold: no whitespace, no SSH pattern characters
+# (* ? ! ,), and no leading - that ssh could read as an option.
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
 # Source names become file names, so they are kept plain.
 SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
@@ -65,6 +69,18 @@ class Match:
 
 
 @dataclass(frozen=True)
+class Override:
+    """The user's own choice for one instance, or one Name in a source"""
+
+    instance_id: str | None = None
+    source: str | None = None
+    name: str | None = None
+    host: str | None = None
+    skip: bool = False
+    ssh: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     """Everything read from the config files"""
 
@@ -72,6 +88,7 @@ class Config:
     ssh: Mapping[str, str] = field(default_factory=dict)
     sources: tuple[Source, ...] = ()
     matches: tuple[Match, ...] = ()
+    overrides: tuple[Override, ...] = ()
 
     @property
     def hosts_directory(self) -> Path:
@@ -260,6 +277,40 @@ def read_match(table: Any, where: str) -> Match:
     return Match(reader.pattern("pattern", re.compile("")), reader.ssh())
 
 
+def read_override(table: Any, where: str) -> Override:
+    """Return an [[override]] entry"""
+    if not isinstance(table, dict):
+        raise HopperError(f"{where}: override must be a table")
+    reader = Reader(table, where)
+    reader.only("instance_id", "source", "name", "host", "skip", "ssh")
+    skip = table.get("skip", False)
+    if not isinstance(skip, bool):
+        raise reader.error("skip must be true or false")
+    override = Override(
+        instance_id=reader.string("instance_id"),
+        source=reader.string("source"),
+        name=reader.string("name"),
+        host=reader.string("host"),
+        skip=skip,
+        ssh=reader.ssh(),
+    )
+    by_name = override.source is not None and override.name is not None
+    if (override.instance_id is None) == (not by_name):
+        raise reader.error("give either instance_id, or both source and name")
+    if override.instance_id is not None and (
+        override.source is not None or override.name is not None
+    ):
+        raise reader.error("give either instance_id, or both source and name")
+    if not (override.host or override.skip or override.ssh):
+        raise reader.error("give host, skip or ssh")
+    if override.host is not None and not SAFE_NAME.fullmatch(override.host):
+        raise reader.error(
+            f"host {override.host!r} must be letters, digits, dots, "
+            "hyphens and underscores"
+        )
+    return override
+
+
 def read_file(path: Path) -> dict[str, Any]:
     """Return one TOML file's contents"""
     try:
@@ -289,10 +340,11 @@ def load(directory: Path) -> Config:
     ssh: dict[str, str] = {}
     sources: list[Source] = []
     matches: list[Match] = []
+    overrides: list[Override] = []
     for path in paths:
         document = read_file(path)
         reader = Reader(document, str(path))
-        reader.only("ssh", "source", "match")
+        reader.only("ssh", "source", "match", "override")
         ssh.update(reader.ssh())
         for number, table in enumerate(
             entries(document.get("source"), path, "source"), 1
@@ -302,13 +354,26 @@ def load(directory: Path) -> Config:
             entries(document.get("match"), path, "match"), 1
         ):
             matches.append(read_match(table, f"{path}: match {number}"))
+        for number, table in enumerate(
+            entries(document.get("override"), path, "override"), 1
+        ):
+            overrides.append(
+                read_override(table, f"{path}: override {number}")
+            )
     names = [source.name for source in sources]
     for name in names:
         if names.count(name) > 1:
             raise HopperError(f"more than one source is named {name!r}")
+    for override in overrides:
+        if override.source is not None and override.source not in names:
+            raise HopperError(
+                f"an override names source {override.source!r}, which is "
+                "not configured"
+            )
     return Config(
         directory=directory,
         ssh=ssh,
         sources=tuple(sources),
         matches=tuple(matches),
+        overrides=tuple(overrides),
     )

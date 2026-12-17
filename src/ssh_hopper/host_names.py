@@ -13,15 +13,12 @@ the entry to every host the user connects to.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 from typing import NamedTuple
 
-from ssh_hopper.config import Source, template_fields
+from ssh_hopper.config import SAFE_NAME, Override, Source, template_fields
 from ssh_hopper.providers import Instance
-
-# What a host name may hold: no whitespace, no SSH pattern characters
-# (* ? ! ,), and no leading - that ssh could read as an option.
-SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class Candidate(NamedTuple):
@@ -32,6 +29,8 @@ class Candidate(NamedTuple):
     source: str
     # The names its source allows; None when the user chose the name.
     allowed: re.Pattern[str] | None = None
+    # SSH directives an override gives this host alone.
+    ssh: Mapping[str, str] = MappingProxyType({})
 
 
 def select_hosts(
@@ -89,17 +88,43 @@ def select_hosts(
     return selected, warnings
 
 
-def name_candidates(
-    source: Source, instances: list[Instance]
-) -> list[Candidate]:
-    """Name each of a source's instances, by its host_template
+def find_override(
+    overrides: Iterable[Override], source: Source, instance: Instance
+) -> Override | None:
+    """Return the override for an instance: by its ID, else by its Name"""
+    overrides = list(overrides)
+    for override in overrides:
+        if override.instance_id == instance.instance_id:
+            return override
+    for override in overrides:
+        if override.source == source.name and override.name == instance.name:
+            return override
+    return None
 
-    An instance without a Name tag, or without an address to connect
-    to, gets no host.
+
+def name_candidates(
+    source: Source,
+    instances: list[Instance],
+    overrides: Iterable[Override] = (),
+) -> list[Candidate]:
+    """Name each of a source's instances
+
+    By an override's host, when there is one, or else by the source's
+    host_template.  An instance without a Name tag, or without an
+    address to connect to, gets no host unless an override names it.
     """
     candidates = []
     for instance in instances:
         if not instance.address:
+            continue
+        override = find_override(overrides, source, instance)
+        if override is not None and override.skip:
+            continue
+        extra = dict(override.ssh) if override is not None else {}
+        if override is not None and override.host:
+            candidates.append(
+                Candidate(override.host, instance, source.name, None, extra)
+            )
             continue
         uses_name = "name" in template_fields(source.host_template)
         if uses_name and not instance.name:
@@ -110,6 +135,6 @@ def name_candidates(
             source=source.name,
         )
         candidates.append(
-            Candidate(name, instance, source.name, source.allowed_names)
+            Candidate(name, instance, source.name, source.allowed_names, extra)
         )
     return candidates

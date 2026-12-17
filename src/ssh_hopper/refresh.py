@@ -23,7 +23,13 @@ from pathlib import Path
 
 import botocore.exceptions
 
-from ssh_hopper.config import Config, Source, default_directory, load
+from ssh_hopper.config import (
+    Config,
+    Override,
+    Source,
+    default_directory,
+    load,
+)
 from ssh_hopper.errors import HopperError
 from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
@@ -110,7 +116,9 @@ def warn(message: str) -> None:
     print(f"ssh-hopper: warning: {message}", file=sys.stderr)
 
 
-def gather(sources: list[Source]) -> list[Refresh]:
+def gather(
+    sources: list[Source], overrides: Iterable[Override]
+) -> list[Refresh]:
     """Ask each source for its instances; leave out any that skip"""
     refreshes = []
     for source in sources:
@@ -128,7 +136,7 @@ def gather(sources: list[Source]) -> list[Refresh]:
             Refresh(
                 source,
                 provider,
-                name_candidates(source, instances),
+                name_candidates(source, instances, overrides),
             )
         )
     return refreshes
@@ -186,6 +194,7 @@ def host_entry(
     for match in config.matches:
         if match.pattern.fullmatch(candidate.name):
             directives.update(match.ssh)
+    directives.update(candidate.ssh)
     lines = [f"# {instance.instance_id}", f"Host {candidate.name}"]
     lines.extend(f"  {key} {value}" for key, value in directives.items())
     return "".join(f"{line}\n" for line in lines)
@@ -234,7 +243,7 @@ def run(args: argparse.Namespace) -> None:
     """Write each source's SSH configuration and known hosts file"""
     config = load(args.directory or default_directory())
     sources = chosen_sources(config, source_names(args))
-    refreshes = gather(sources)
+    refreshes = gather(sources, config.overrides)
 
     # Names are checked across every source, including those not
     # refreshed this time, whose hosts from before are kept.
