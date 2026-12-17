@@ -124,7 +124,7 @@ class EC2Instance:
                 "instance_type": instance["InstanceType"],
                 "az": instance["Placement"]["AvailabilityZone"],
                 "public_ip": instance.get("PublicIpAddress", ""),
-                "private_ip": str(instance.get("PrivateIpAddress")),
+                "private_ip": instance.get("PrivateIpAddress", ""),
             }
             for key, value in list(ignore_list.items()):
                 if key in result and result[key].lower() == value.lower():
@@ -205,7 +205,7 @@ class EC2Instance:
             key=lambda kv: (self.natural_sort_key(kv[1]["name"]), kv[0]),
         ):
             name = i_details.get("name")
-            address = i_details.get("private_dns", i_details.get("private_ip"))
+            address = i_details["private_dns"] or i_details["private_ip"]
             if name and address:
                 results.update(
                     {

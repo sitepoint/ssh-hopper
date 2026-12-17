@@ -43,3 +43,16 @@ def test_instances_on_later_pages_are_found(use_ec2: UseEC2) -> None:
     hosts = EC2Instance(profile="prod").get_name_ip_map()
 
     assert sorted(hosts) == [f"web{n}.example" for n in range(5)]
+
+
+def test_an_instance_without_private_dns_is_reached_by_its_ip(
+    use_ec2: UseEC2,
+) -> None:
+    """Some VPCs give instances no DNS names, only addresses"""
+    instance = make_instance("i-0aaaaaaaaaaaaaaa1", "web0.example", "")
+    instance["PrivateIpAddress"] = "10.0.1.99"
+    use_ec2(FakeEC2Client([instance]))
+
+    hosts = EC2Instance(profile="prod").get_name_ip_map()
+
+    assert hosts["web0.example"]["Hostname"] == "10.0.1.99"
