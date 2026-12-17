@@ -20,7 +20,7 @@ def generated_config(
     """Run the refresh pipeline and return the SSH config it writes"""
     host_ssh_configs = generate_host_ssh_configs(
         {"User": "admin"},
-        ec2.get_name_ip_map(ignore_list={"state": "terminated"}),
+        ec2.get_name_ip_map(states=["running", "stopped"]),
     )
     if addendum is not None:
         addendum_path = tmp_path / "addendum"

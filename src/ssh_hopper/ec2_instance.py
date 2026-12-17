@@ -10,8 +10,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
-import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +23,7 @@ from ssh_hopper.host_map import HostMap
 
 if TYPE_CHECKING:
     from mypy_boto3_ec2 import EC2Client
-    from mypy_boto3_ec2.type_defs import ReservationTypeDef, TagTypeDef
+    from mypy_boto3_ec2.type_defs import InstanceTypeDef, TagTypeDef
 
 # An instance's details as `list` prints them, by column.
 InstanceDetails = dict[str, str]
@@ -38,7 +37,7 @@ class EC2Instance:
     ) -> None:
         """Initialise variables"""
         self.ec2 = self.ec2_connect(profile=profile, region=region)
-        self.reservations: list[ReservationTypeDef] | None = None
+        self.instances: list[InstanceTypeDef] | None = None
 
     @staticmethod
     def natural_sort_key(str_for_sort: str) -> list[int | str]:
@@ -76,53 +75,41 @@ class EC2Instance:
                     return tag.get("Value")
         return None
 
-    def _update_reservations(self) -> None:
-        """Update EC2 reservation cache"""
-        self.reservations = self.ec2.describe_instances().get(
-            "Reservations", []
-        )
-
-    def _get_reservations(
-        self,
-        instance_ids: Collection[str] | None = None,
-        refresh: bool = False,
-    ) -> list[ReservationTypeDef]:
-        """Return EC2 reservations, from cache if possible"""
-        if refresh or not self.reservations:
-            self._update_reservations()
-        reservations = self.reservations or []
-        if instance_ids:
-            return [
-                i
-                for i in reservations
-                if i["Instances"][0]["InstanceId"] in instance_ids
-            ]
-        return list(reservations)
+    def _describe_instances(self) -> list[InstanceTypeDef]:
+        """Return every instance, from the EC2 API on the first call"""
+        if self.instances is None:
+            self.instances = []
+            next_token = ""
+            while True:
+                response = (
+                    self.ec2.describe_instances(NextToken=next_token)
+                    if next_token
+                    else self.ec2.describe_instances()
+                )
+                for reservation in response.get("Reservations", []):
+                    self.instances.extend(reservation.get("Instances", []))
+                next_token = response.get("NextToken", "")
+                if not next_token:
+                    break
+        return self.instances
 
     def get_instances(
         self,
         instance_ids: Collection[str] | None = None,
-        ignore_list: Mapping[str, str] | None = None,
-        refresh: bool = False,
+        states: Collection[str] | None = None,
     ) -> dict[str, InstanceDetails]:
-        """Return printable data for requested instances, by instance ID
+        """Return printable data for instances, by instance ID
 
-        Defaults to returning all instances if no filter specified.
+        Only the instances named in instance_ids, and only those in one of
+        the given states, when either is given.
         """
         results: dict[str, InstanceDetails] = {}
-        if ignore_list is None:
-            ignore_list = {}
-        try:
-            instances = [
-                i["Instances"][0]
-                for i in self._get_reservations(instance_ids, refresh=refresh)
-            ]
-        except (IndexError, KeyError):
-            print(
-                "Instance information absent from AWS reservations response",
-                file=sys.stderr,
-            )
-            raise
+        instances = [
+            instance
+            for instance in self._describe_instances()
+            if (not instance_ids or instance["InstanceId"] in instance_ids)
+            and (not states or instance["State"]["Name"] in states)
+        ]
         for instance in instances:
             result = {
                 "name": self._tag_value_lookup("Name", instance.get("Tags"))
@@ -136,14 +123,9 @@ class EC2Instance:
                 "instance_type": instance["InstanceType"],
                 "az": instance["Placement"]["AvailabilityZone"],
                 "public_ip": instance.get("PublicIpAddress", ""),
-                "private_ip": str(instance.get("PrivateIpAddress")),
+                "private_ip": instance.get("PrivateIpAddress", ""),
             }
-            for key, value in list(ignore_list.items()):
-                if key in result and result[key].lower() == value.lower():
-                    break
-            else:
-                instance_id = instance["InstanceId"]
-                results[instance_id] = result
+            results[instance["InstanceId"]] = result
         return results
 
     def ec2_connect(
@@ -154,26 +136,13 @@ class EC2Instance:
             "AWS_ACCESS_KEY_ID" in os.environ
             and "AWS_SECRET_ACCESS_KEY" in os.environ
         )
-        session = None
-
         # Get session.  With no profile named, as for `list` without -p,
-        # boto3 finds credentials as it usually does.
+        # boto3 finds credentials as it usually does.  A profile that
+        # doesn't exist raises ProfileNotFound once it is used.
         if env_creds or profile is None:
             session = botocore.session.Session()
-        elif (
-            profile
-            and profile in botocore.session.Session().available_profiles
-        ):
-            session = botocore.session.Session(profile=profile)
         else:
-            append_error = ""
-            if profile:
-                append_error = f" for profile {profile}"
-            print(
-                f"Error: No credentials found{append_error}.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            session = botocore.session.Session(profile=profile)
 
         # Set region
         if region is None:
@@ -184,40 +153,29 @@ class EC2Instance:
             raise botocore.exceptions.NoRegionError()
         session.set_config_variable("region", region)
 
-        try:
-            session_cache_dir = str(Path("~/.aws/cli/cache").expanduser())
-            json_cache = JSONFileCache(session_cache_dir)
-            session.get_component("credential_provider").get_provider(
-                "assume-role"
-            ).cache = json_cache
-            boto3_session = boto3.Session(botocore_session=session)
-        except botocore.exceptions.ProfileNotFound as error:
-            print(
-                (
-                    f"{error}.\nPlease check your ~/.aws/config file (or "
-                    "equivalent)."
-                ),
-                file=sys.stderr,
-            )
-            sys.exit(1)
+        session_cache_dir = str(Path("~/.aws/cli/cache").expanduser())
+        session.get_component("credential_provider").get_provider(
+            "assume-role"
+        ).cache = JSONFileCache(session_cache_dir)
+        boto3_session = boto3.Session(botocore_session=session)
         return boto3_session.client("ec2")
 
     def get_name_ip_map(
         self,
         instance_ids: Collection[str] | None = None,
-        ignore_list: Mapping[str, str] | None = None,
+        states: Collection[str] | None = None,
     ) -> HostMap:
         """Return a dict of hosts with IP address mappings"""
         results: HostMap = {}
 
-        instances = self.get_instances(instance_ids, ignore_list)
+        instances = self.get_instances(instance_ids, states)
 
         for i_id, i_details in sorted(
             list(instances.items()),
             key=lambda kv: (self.natural_sort_key(kv[1]["name"]), kv[0]),
         ):
             name = i_details.get("name")
-            address = i_details.get("private_dns", i_details.get("private_ip"))
+            address = i_details["private_dns"] or i_details["private_ip"]
             if name and address:
                 results.update(
                     {

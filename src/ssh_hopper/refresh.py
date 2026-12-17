@@ -24,12 +24,17 @@ import botocore.exceptions
 from ssh_hopper.actions import generate_host_ssh_configs, write_ssh_config
 from ssh_hopper.addendum_config import AddendumConfig
 from ssh_hopper.ec2_instance import EC2Instance
+from ssh_hopper.errors import HopperError
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
     read_known_hosts,
     write_known_hosts,
 )
 from ssh_hopper.host_map import CaseSensitiveConfigParser, HostMap
+
+# Instances in other states can't be connected to, and a stopped one can
+# at least be started.
+REFRESH_STATES = ("running", "stopped")
 
 CONFIG_FILES: dict[str, dict[str, Any]] = {
     "config": {
@@ -89,11 +94,11 @@ def check_readable(path: Path, optional: bool = False) -> bool:
     if not path.exists():
         if optional:
             return False
-        raise argparse.ArgumentTypeError(f"Cannot find `{path}`.")
+        raise HopperError(f"cannot find {path}")
     if not path.is_file():
-        raise argparse.ArgumentTypeError(f"`{path}` is not a file.")
+        raise HopperError(f"{path} is not a file")
     if not os.access(path, os.R_OK):
-        raise argparse.ArgumentTypeError(f"Cannot open `{path}`.")
+        raise HopperError(f"cannot read {path}")
     return True
 
 
@@ -103,16 +108,8 @@ def resolve_paths(args: argparse.Namespace) -> None:
         path = getattr(args, arg).expanduser()
         setattr(args, arg, path)
         if "r" in arg_opts["mode"]:
-            try:
-                if not check_readable(path, bool(arg_opts.get("optional"))):
-                    setattr(args, arg, None)
-            except argparse.ArgumentTypeError as error:
-                print(
-                    f"argument -{arg_opts['short_opt']}/"
-                    f"--{arg.replace('_', '-')}: {error}",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
+            if not check_readable(path, bool(arg_opts.get("optional"))):
+                setattr(args, arg, None)
 
 
 def parse_config(path: Path) -> CaseSensitiveConfigParser:
@@ -157,7 +154,6 @@ def add_host_keys(
 
 def run(args: argparse.Namespace) -> None:
     """Write the SSH configuration and known hosts files"""
-    ignore_list = {"state": "terminated"}
 
     resolve_paths(args)
     config = parse_config(args.config)
@@ -169,16 +165,14 @@ def run(args: argparse.Namespace) -> None:
     host_keys = dict(known_host_keys) if args.profile else {}
     sections = config.sections()
     if args.profile and args.profile not in sections:
-        print(
-            "Error: Specified profile has no configuration.",
-            file=sys.stderr,
+        raise HopperError(
+            f"{args.config} has no section for profile '{args.profile}'"
         )
-        sys.exit(1)
     for section in sections:
         if args.profile and args.profile != section:
             continue
         ec2_instances = EC2Instance(profile=section)
-        host_ip_map = ec2_instances.get_name_ip_map(ignore_list=ignore_list)
+        host_ip_map = ec2_instances.get_name_ip_map(states=REFRESH_STATES)
         add_host_keys(
             ec2_instances,
             host_ip_map,

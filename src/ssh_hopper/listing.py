@@ -15,6 +15,15 @@ from collections.abc import Collection, Mapping
 
 from ssh_hopper.ec2_instance import EC2Instance, InstanceDetails
 
+# The instance states listed without -t: all but terminated.
+LISTED_STATES = (
+    "pending",
+    "running",
+    "shutting-down",
+    "stopping",
+    "stopped",
+)
+
 # Column keys and their titles, in the order they are printed.
 COLUMNS = {
     "counter": "Number",
@@ -47,10 +56,10 @@ def column_widths(instances: Mapping[str, InstanceDetails]) -> list[int]:
 def print_table(
     ec2_instances: EC2Instance,
     instance_ids: Collection[str] | None = None,
-    ignore_list: Mapping[str, str] | None = None,
+    states: Collection[str] | None = None,
 ) -> None:
     """Print nicely formatted results to stdout"""
-    instances = ec2_instances.get_instances(instance_ids, ignore_list)
+    instances = ec2_instances.get_instances(instance_ids, states)
     if not instances:
         return
     widths = column_widths(instances)
@@ -111,9 +120,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> None:
     """Print the instance table"""
-    ignore_list = {"state": "terminated"}
-    if args.terminated:
-        ignore_list.pop("state", None)
+    # Every state but terminated, or every state with -t.
+    states = None if args.terminated else LISTED_STATES
 
     ec2_instances = EC2Instance(profile=args.profile, region=args.region)
-    print_table(ec2_instances, args.instance_ids, ignore_list)
+    print_table(ec2_instances, args.instance_ids, states)
