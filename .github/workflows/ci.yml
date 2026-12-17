@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+env:
+  PYTHON_VERSION: '3.13'
+
+jobs:
+  # Style, types and lint are platform-independent, so they run once.
+  quality:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Hatch
+        uses: pypa/hatch@install
+
+      # The hatch check environments install from the committed locks,
+      # so those must still match pyproject.toml.  Relocked in place
+      # rather than with `hatch env lock --check`, which resolves from
+      # scratch and so fails on any upstream release: relocking over the
+      # committed file keeps its pins, so it changes only when
+      # pyproject.toml asks for something the lock does not satisfy.
+      - name: Check lock files are up to date
+        run: |
+          hatch env lock
+          git add --intent-to-add -- 'pylock*.toml'
+          git diff --exit-code -- 'pylock*.toml'
+
+      # One step per part rather than a single `hatch check`, which stops
+      # at the first failure and would hide the rest.
+      - name: Check code style
+        run: hatch check fmt
+
+      - name: Check type hints
+        run: hatch check types
+
+      - name: Perform static code analysis
+        run: hatch check code
+
+      - name: Build the package
+        run: hatch build
+
+  # Every supported Python, on Linux and macOS.  Hatch downloads the
+  # interpreters it needs.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-15
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Hatch
+        uses: pypa/hatch@install
+
+      - name: Run the tests
+        run: hatch test --all
