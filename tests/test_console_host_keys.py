@@ -86,17 +86,14 @@ class Hopper:
         self.monkeypatch = monkeypatch
         self.config = tmp_path / "config"
         self.config.write_text(
-            "[DEFAULT]\nUser: admin\n\n[prod]\n"
-            "ProxyJump: 192.0.2.10\n",
+            "[DEFAULT]\nUser: admin\n\n[prod]\n" "ProxyJump: 192.0.2.10\n",
             encoding="utf-8",
         )
         self.ssh_config = tmp_path / "ssh_config"
         self.known_hosts = tmp_path / "known_hosts"
         self.client = None
 
-    def run(
-        self, instances, consoles=None, profile=None, client_class=None
-    ):
+    def run(self, instances, consoles=None, profile=None, client_class=None):
         """Run "ssh-hopper refresh" and return the fake client it used"""
         client_class = client_class or FakeEC2Client
         self.client = client_class(list(instances), consoles or {})
@@ -129,8 +126,9 @@ class Hopper:
             return []
         return [
             line
-            for line in self.known_hosts.read_text(encoding="utf-8")
-            .splitlines()
+            for line in self.known_hosts.read_text(
+                encoding="utf-8"
+            ).splitlines()
             if line and not line.startswith("#")
         ]
 
