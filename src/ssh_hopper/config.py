@@ -50,6 +50,13 @@ TEMPLATE_FIELDS = ("name", "instance_id", "source")
 
 
 @dataclass(frozen=True)
+class PublishedKeys:
+    """Where a source's published host keys are, and how to check them"""
+
+    url: str
+
+
+@dataclass(frozen=True)
 class Source:
     """Where to find instances, and how to write their hosts"""
 
@@ -64,6 +71,8 @@ class Source:
     host_template: str = "{name}"
     fallback_template: str | None = None
     host_keys: str = "console"
+    # Where to find published keys for its instances, if anywhere.
+    published: PublishedKeys | None = None
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -219,6 +228,14 @@ class Reader:
         return directives
 
 
+def read_published(reader: Reader) -> PublishedKeys | None:
+    """Return a source's published keys settings, if it has any"""
+    url = reader.string("host_keys_url")
+    if url is None:
+        return None
+    return PublishedKeys(url=url)
+
+
 def read_source(table: Any, where: str) -> Source:
     """Return a [[source]] entry"""
     if not isinstance(table, dict):
@@ -236,6 +253,7 @@ def read_source(table: Any, where: str) -> Source:
         "host_template",
         "fallback_template",
         "host_keys",
+        "host_keys_url",
         "ssh",
     )
     name = reader.required("name")
@@ -274,6 +292,7 @@ def read_source(table: Any, where: str) -> Source:
             else None
         ),
         host_keys=host_keys,
+        published=read_published(reader),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:

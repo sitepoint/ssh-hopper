@@ -34,6 +34,7 @@ from ssh_hopper.host_keys import (
 )
 from ssh_hopper.host_names import Candidate, name_candidates, select_hosts
 from ssh_hopper.providers import Instance, Provider, SkipSource, for_source
+from ssh_hopper.publishing import fetch
 
 HOST_LINE = re.compile(r"Host (\S+)$")
 
@@ -116,12 +117,27 @@ class KeyFinder:
         self.keys: dict[str, list[str]] = {}
         self.no_keys: dict[str, str] = {}
         self.console_readable = refresh.source.host_keys != "off"
+        self.published: dict[str, list[str]] = {}
+        if refresh.source.published is not None:
+            self.published = fetch(refresh.source.published).hosts
 
     def find(self, instance: Instance) -> None:
         """Find one instance's keys, from before or from its console"""
         instance_id = instance.instance_id
         if instance_id in self.known:
-            self.keys[instance_id] = self.known[instance_id]
+            known = self.known[instance_id]
+            published = self.published.get(instance_id)
+            if published is not None and sorted(published) != sorted(known):
+                warn(
+                    f"the keys {self.refresh.source.name}'s published file "
+                    f"gives instance {instance_id} disagree with those found "
+                    "on its console; trusting neither"
+                )
+                return
+            self.keys[instance_id] = known
+            return
+        if instance_id in self.published:
+            self.keys[instance_id] = self.published[instance_id]
             return
         launched = instance.launched.isoformat() if instance.launched else ""
         if launched and self.no_keys_before.get(instance_id) == launched:
