@@ -6,15 +6,18 @@
 """Fixtures shared by the tests, and the runner they use"""
 
 import sys
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from aws import FakeAWS
 from fakes import FakeEC2Client, host_block
 
 from ssh_hopper import cli
 from ssh_hopper.ec2_instance import EC2Instance
+from ssh_hopper.providers import ec2
 
 UseEC2 = Callable[[FakeEC2Client], FakeEC2Client]
 
@@ -32,88 +35,90 @@ def fixture_use_ec2(monkeypatch: pytest.MonkeyPatch) -> UseEC2:
     return use
 
 
-class Hopper:
-    """Runs the ssh-hopper command line against a fake EC2 API"""
+class Hop:
+    """Runs ssh-hopper on a config directory, against a fake AWS"""
 
     def __init__(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_ec2: UseEC2
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        self.tmp_path = tmp_path
         self.monkeypatch = monkeypatch
-        self.use_ec2 = use_ec2
-        self.config = tmp_path / "config"
-        self.config.write_text(
-            "[DEFAULT]\nUser: admin\n\n[prod]\nProxyJump: 192.0.2.10\n",
-            encoding="utf-8",
-        )
-        self.ssh_config = tmp_path / "ssh_config"
-        self.known_hosts = tmp_path / "known_hosts"
-        # Optional: refresh runs without one until a test writes it.
-        self.addendum = tmp_path / "addendum"
+        self.directory = tmp_path / "ssh-hopper"
+        self.directory.mkdir()
+        self.config = self.directory / "config.toml"
+        self.aws = FakeAWS()
+        monkeypatch.setattr(ec2, "make_session", self.aws.session)
+        monkeypatch.delenv("SSH_HOPPER_SOURCE", raising=False)
 
-    def run(
-        self,
-        instances: list[dict[str, Any]],
-        consoles: dict[str, str] | None = None,
-        profile: str | None = None,
-        client_class: type[FakeEC2Client] = FakeEC2Client,
-    ) -> FakeEC2Client:
-        """Run "ssh-hopper refresh" and return the fake client it used"""
-        client = self.use_ec2(client_class(list(instances), consoles))
-        self.refresh(profile)
-        return client
+    def write(self, text: str, name: str = "config.toml") -> None:
+        """Write a config file in the directory, or in config.d/"""
+        path = self.directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding="utf-8")
 
-    def refresh(self, profile: str | None = None) -> None:
-        """Run "ssh-hopper refresh", against whatever EC2 API is set up"""
-        self.monkeypatch.setattr(
-            sys,
-            "argv",
-            [
-                "ssh-hopper",
-                "refresh",
-                "-c",
-                str(self.config),
-                "-a",
-                str(self.addendum),
-                "-s",
-                str(self.ssh_config),
-                "-k",
-                str(self.known_hosts),
-            ]
-            + (["-P", profile] if profile else []),
-        )
-        cli.main()
+    def refresh(self, *args: str) -> int | str | None:
+        """Run "ssh-hopper refresh", and return its exit status"""
+        return self.cli("refresh", "-d", str(self.directory), *args)
 
-    def known_host_lines(self) -> list[str]:
-        """Return the entries in the known hosts file ssh-hopper wrote"""
-        if not self.known_hosts.exists():
-            return []
-        return [
-            line
-            for line in self.known_hosts.read_text(
-                encoding="utf-8"
-            ).splitlines()
-            if line and not line.startswith("#")
-        ]
+    def cli(self, *args: str) -> int | str | None:
+        """Run ssh-hopper with args, and return its exit status"""
+        self.monkeypatch.setattr(sys, "argv", ["ssh-hopper", *args])
+        try:
+            cli.main()
+        except SystemExit as exit_:
+            return exit_.code
+        return 0
 
-    def hosts(self) -> list[str]:
-        """Return the names of the hosts in the generated SSH config"""
+    def run(self, *instances: dict[str, Any]) -> int | str | None:
+        """Give the prod account these instances, and refresh"""
+        account = self.aws.profiles.get("prod") or self.aws.account("prod")
+        account.instances = {}
+        account.add(*instances)
+        return self.refresh()
+
+    def hosts_file(self, source: str) -> Path:
+        """Return the path of a source's generated SSH configuration"""
+        return self.directory / "hosts" / f"{source}.conf"
+
+    def known_hosts_file(self, source: str) -> Path:
+        """Return the path of a source's known hosts file"""
+        return self.directory / "known_hosts" / source
+
+    def hosts(self, source: str) -> list[str]:
+        """Return the hosts in a source's generated SSH configuration"""
         return [
             line.removeprefix("Host ")
-            for line in self.ssh_config.read_text(
-                encoding="utf-8"
-            ).splitlines()
+            for line in self.hosts_file(source)
+            .read_text(encoding="utf-8")
+            .splitlines()
             if line.startswith("Host ")
         ]
 
-    def host_block(self, host: str) -> list[str]:
-        """Return the directives in the generated Host block for host"""
-        return host_block(self.ssh_config.read_text(encoding="utf-8"), host)
+    def host_block(self, source: str, host: str) -> list[str]:
+        """Return the directives in a generated Host block"""
+        return host_block(
+            self.hosts_file(source).read_text(encoding="utf-8"), host
+        )
+
+    def known_host_lines(self, source: str) -> list[str]:
+        """Return the entries in a source's known hosts file"""
+        path = self.known_hosts_file(source)
+        if not path.exists():
+            return []
+        return [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        ]
 
 
-@pytest.fixture(name="hopper")
-def fixture_hopper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_ec2: UseEC2
-) -> Hopper:
-    """Return a runner for "ssh-hopper refresh" in a temporary directory"""
-    return Hopper(tmp_path, monkeypatch, use_ec2)
+@pytest.fixture(name="hop")
+def fixture_hop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hop:
+    """Return a runner for ssh-hopper with an empty config directory"""
+    return Hop(tmp_path, monkeypatch)
+
+
+@pytest.fixture(name="prod")
+def fixture_prod(hop: Hop) -> Hop:
+    """Return a runner whose config has one source, prod"""
+    hop.write('[[source]]\nname = "prod"\naws_profile = "prod"\n')
+    return hop

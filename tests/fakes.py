@@ -136,3 +136,16 @@ def host_block(ssh_config: str, host: str) -> list[str]:
             break
         block.append(line.strip())
     return block
+
+
+# Config for a source per account, each reached through a profile.
+PROD = """
+    [[source]]
+    name = "prod"
+    aws_profile = "prod"
+    """
+STAGING = """
+    [[source]]
+    name = "staging"
+    aws_profile = "staging"
+    """
