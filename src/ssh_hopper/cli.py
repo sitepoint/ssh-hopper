@@ -10,7 +10,7 @@ import sys
 
 import botocore.exceptions
 
-from ssh_hopper import __version__, listing, refresh
+from ssh_hopper import __version__, export, listing, refresh
 from ssh_hopper.errors import HopperError
 
 COMMANDS = {
@@ -19,6 +19,10 @@ COMMANDS = {
         "Write the SSH configuration for every EC2 instance",
     ),
     "list": (listing, "Print a table of EC2 instances"),
+    "export-keys": (
+        export,
+        "Write the host keys refresh has found, for others to use",
+    ),
 }
 
 

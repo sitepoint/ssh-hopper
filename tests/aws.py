@@ -29,6 +29,8 @@ class FakeAccount:
     # How many instances share each reservation, as instances launched
     # by one RunInstances call do.
     instances_per_reservation: int = 1
+    # S3 objects, by bucket and key.
+    objects: dict[tuple[str, str], bytes] = field(default_factory=dict)
     # Every request made, as (operation, region, parameters).
     requests: list[tuple[str, str, dict[str, Any]]] = field(
         default_factory=list
@@ -121,6 +123,35 @@ class FakeEC2:
         return result
 
 
+class FakeBody:
+    """An S3 object's body, as get_object returns it"""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def read(self, size: int = -1) -> bytes:
+        """Return the body, or as much of it as asked for"""
+        return self.data if size < 0 else self.data[:size]
+
+
+class FakeS3:
+    """An S3 client for an account"""
+
+    def __init__(self, account: FakeAccount) -> None:
+        self.account = account
+
+    def get_object(self, **request: Any) -> dict[str, Any]:
+        """Return an object, or fail as S3 does when there is none"""
+        self.account.requests.append(("GetObject", "", request))
+        key = (request["Bucket"], request["Key"])
+        if key not in self.account.objects:
+            raise botocore.exceptions.ClientError(
+                {"Error": {"Code": "NoSuchKey", "Message": "No such key"}},
+                "GetObject",
+            )
+        return {"Body": FakeBody(self.account.objects[key])}
+
+
 class FakeSTS:
     """An STS client for an account"""
 
@@ -148,6 +179,8 @@ class FakeSession:
         """Return a client for EC2 in a region, or for STS"""
         if service == "sts":
             return FakeSTS(self.account)
+        if service == "s3":
+            return FakeS3(self.account)
         if service == "ec2":
             region = region_name or self.region_name
             if region is None:

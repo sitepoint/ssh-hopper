@@ -15,7 +15,6 @@ top of ~/.ssh/config includes them all:
 
 import argparse
 import datetime
-import os
 import re
 import sys
 from collections.abc import Iterable
@@ -24,74 +23,27 @@ from pathlib import Path
 
 import botocore.exceptions
 
-from ssh_hopper import clock
-from ssh_hopper.config import (
-    Config,
-    Override,
-    Source,
-    default_directory,
-    load,
-)
+from ssh_hopper import clock, options
+from ssh_hopper.config import Config, Override, Source
 from ssh_hopper.errors import HopperError
 from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
     read_known_hosts,
     read_no_keys,
+    read_published_generated,
     write_known_hosts,
 )
 from ssh_hopper.host_names import Candidate, name_candidates, select_hosts
 from ssh_hopper.providers import Instance, Provider, SkipSource, for_source
+from ssh_hopper.publishing import check_age, fetch
 
 HOST_LINE = re.compile(r"Host (\S+)$")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the refresh subcommand's arguments to parser"""
-    parser.add_argument(
-        "-d",
-        "--directory",
-        type=Path,
-        default=None,
-        help=(
-            "the config directory, holding config.toml "
-            "(default: ~/.config/ssh-hopper)"
-        ),
-    )
-    parser.add_argument(
-        "-S",
-        "--source",
-        action="append",
-        dest="sources",
-        metavar="NAME",
-        help=(
-            "refresh only this source; may be given more than once "
-            "(default: $SSH_HOPPER_SOURCE, a comma-separated list, or "
-            "else every source)"
-        ),
-    )
-
-
-def chosen_sources(config: Config, names: Iterable[str]) -> list[Source]:
-    """Return the sources named, or every source when none are"""
-    names = list(names)
-    if not names:
-        return list(config.sources)
-    known = {source.name: source for source in config.sources}
-    for name in names:
-        if name not in known:
-            raise HopperError(f"no source is named {name!r}")
-    return [known[name] for name in dict.fromkeys(names)]
-
-
-def source_names(args: argparse.Namespace) -> list[str]:
-    """Return the sources asked for with -S, or $SSH_HOPPER_SOURCE"""
-    if args.sources:
-        return list(args.sources)
-    from_environment = os.environ.get("SSH_HOPPER_SOURCE", "")
-    return [
-        name.strip() for name in from_environment.split(",") if name.strip()
-    ]
+    options.add_arguments(parser, "refresh")
 
 
 def written_hosts(path: Path) -> list[str]:
@@ -167,12 +119,40 @@ class KeyFinder:
         self.keys: dict[str, list[str]] = {}
         self.no_keys: dict[str, str] = {}
         self.console_readable = refresh.source.host_keys != "off"
+        self.published: dict[str, list[str]] = {}
+        # When the published keys last used were made; replaced by this
+        # file's time if it is used.
+        self.published_generated = read_published_generated(known_hosts)
+        settings = refresh.source.published
+        if settings is not None:
+            try:
+                published = fetch(settings, refresh.provider.read_object)
+                check_age(settings, published, self.published_generated)
+                self.published = published.hosts
+                self.published_generated = published.generated
+            except HopperError as error:
+                warn(
+                    f"ignoring source {refresh.source.name}'s published "
+                    f"keys: {error}"
+                )
 
     def find(self, instance: Instance) -> None:
         """Find one instance's keys, from before or from its console"""
         instance_id = instance.instance_id
         if instance_id in self.known:
-            self.keys[instance_id] = self.known[instance_id]
+            known = self.known[instance_id]
+            published = self.published.get(instance_id)
+            if published is not None and sorted(published) != sorted(known):
+                warn(
+                    f"the keys {self.refresh.source.name}'s published file "
+                    f"gives instance {instance_id} disagree with those found "
+                    "on its console; trusting neither"
+                )
+                return
+            self.keys[instance_id] = known
+            return
+        if instance_id in self.published:
+            self.keys[instance_id] = self.published[instance_id]
             return
         launched = instance.launched.isoformat() if instance.launched else ""
         if launched and self.no_keys_before.get(instance_id) == launched:
@@ -240,7 +220,9 @@ def write_source(
         finder.find(candidate.instance)
     keys = finder.keys
     config.known_hosts_directory.mkdir(parents=True, exist_ok=True)
-    write_known_hosts(known_hosts, keys, finder.no_keys)
+    write_known_hosts(
+        known_hosts, keys, finder.no_keys, finder.published_generated
+    )
     entries = [
         host_entry(
             config,
@@ -273,8 +255,8 @@ def remove_unconfigured(config: Config) -> None:
 
 def run(args: argparse.Namespace) -> None:
     """Write each source's SSH configuration and known hosts file"""
-    config = load(args.directory or default_directory())
-    sources = chosen_sources(config, source_names(args))
+    config = options.load_config(args)
+    sources = options.chosen_sources(args, config)
     refreshes = gather(sources, config.overrides)
 
     # Names are checked across every source, including those not

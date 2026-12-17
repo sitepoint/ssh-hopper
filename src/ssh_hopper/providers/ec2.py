@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import boto3
+import botocore.exceptions
 import botocore.session
 from botocore.utils import JSONFileCache
 
@@ -23,6 +24,10 @@ from ssh_hopper.providers.base import Instance, SkipSource
 if TYPE_CHECKING:
     from mypy_boto3_ec2 import EC2Client
     from mypy_boto3_ec2.type_defs import FilterTypeDef, InstanceTypeDef
+
+
+# The most of an S3 object read_object reads: published keys are small.
+MAX_OBJECT_SIZE = 1024 * 1024
 
 
 def make_session(profile: str | None) -> Any:
@@ -160,3 +165,19 @@ class EC2Provider:
             .get_console_output(InstanceId=instance.instance_id)
             .get("Output", "")
         )
+
+    def read_object(self, url: str) -> bytes:
+        """Return an S3 object, s3://<bucket>/<key>, within limits"""
+        bucket, _, key = url.removeprefix("s3://").partition("/")
+        if not bucket or not key:
+            raise HopperError(f"{url} is not an s3://<bucket>/<key> URL")
+        try:
+            body = self.session.client("s3").get_object(
+                Bucket=bucket, Key=key
+            )["Body"]
+            data: bytes = body.read(MAX_OBJECT_SIZE + 1)
+        except botocore.exceptions.ClientError as error:
+            raise HopperError(f"cannot fetch {url}: {error}") from error
+        if len(data) > MAX_OBJECT_SIZE:
+            raise HopperError(f"{url} is larger than {MAX_OBJECT_SIZE} bytes")
+        return data

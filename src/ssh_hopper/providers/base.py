@@ -41,5 +41,8 @@ class Provider(Protocol):
     def instances(self) -> list[Instance]:
         """Return the source's instances in the states it asks for"""
 
+    def read_object(self, url: str) -> bytes:
+        """Return a file from the provider's own storage, by URL"""
+
     def console_output(self, instance: Instance) -> str:
         """Return an instance's console output, or "" if it has none"""

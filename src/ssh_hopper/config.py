@@ -50,6 +50,20 @@ TEMPLATE_FIELDS = ("name", "instance_id", "source")
 
 
 @dataclass(frozen=True)
+class PublishedKeys:
+    """Where a source's published host keys are, and how to check them"""
+
+    url: str
+    # "ssh" or "openpgp", or None for an unsigned file.
+    signature: str | None = None
+    # The keys allowed to sign it: an allowed_signers file for SSH, an
+    # OpenPGP keyring (as gpg --export writes one) for OpenPGP.
+    signers: Path | None = None
+    # How old, in days, a file may be before it is refused.
+    max_age_days: int | None = None
+
+
+@dataclass(frozen=True)
 class Source:
     """Where to find instances, and how to write their hosts"""
 
@@ -64,6 +78,8 @@ class Source:
     host_template: str = "{name}"
     fallback_template: str | None = None
     host_keys: str = "console"
+    # Where to find published keys for its instances, if anywhere.
+    published: PublishedKeys | None = None
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -219,6 +235,46 @@ class Reader:
         return directives
 
 
+def read_published(reader: Reader) -> PublishedKeys | None:
+    """Return a source's published keys settings, if it has any"""
+    url = reader.string("host_keys_url")
+    if url is None:
+        return None
+    scheme = url.split("://", 1)[0] if "://" in url else "file"
+    if scheme not in ("file", "https", "http", "s3"):
+        raise reader.error(
+            "host_keys_url must be a file, or a file://, https://, http:// "
+            "or s3:// URL"
+        )
+    signature = reader.string("host_keys_signature")
+    if signature not in (None, "ssh", "openpgp"):
+        raise reader.error("host_keys_signature must be 'ssh' or 'openpgp'")
+    signers = reader.string("host_keys_signers")
+    if (signature is None) != (signers is None):
+        raise reader.error(
+            "host_keys_signature and host_keys_signers go together"
+        )
+    if scheme == "http" and signature is None:
+        # Anyone on the network path could change what it serves.
+        raise reader.error(
+            "an http:// URL needs host_keys_signature and host_keys_signers;"
+            " or use https://"
+        )
+    max_age = reader.table.get("host_keys_max_age_days")
+    if max_age is not None and (
+        not isinstance(max_age, int)
+        or isinstance(max_age, bool)
+        or max_age < 1
+    ):
+        raise reader.error("host_keys_max_age_days must be a whole number")
+    return PublishedKeys(
+        url=url,
+        signature=signature,
+        signers=Path(signers).expanduser() if signers else None,
+        max_age_days=max_age,
+    )
+
+
 def read_source(table: Any, where: str) -> Source:
     """Return a [[source]] entry"""
     if not isinstance(table, dict):
@@ -236,6 +292,10 @@ def read_source(table: Any, where: str) -> Source:
         "host_template",
         "fallback_template",
         "host_keys",
+        "host_keys_url",
+        "host_keys_signature",
+        "host_keys_signers",
+        "host_keys_max_age_days",
         "ssh",
     )
     name = reader.required("name")
@@ -274,6 +334,7 @@ def read_source(table: Any, where: str) -> Source:
             else None
         ),
         host_keys=host_keys,
+        published=read_published(reader),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:
