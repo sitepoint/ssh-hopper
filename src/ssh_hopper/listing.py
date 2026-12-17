@@ -3,19 +3,18 @@
 # This file is part of ssh-hopper, licensed under the GNU General Public
 # License, version 3 or (at your option) any later version.  See COPYING.
 
-"""ssh-hopper list: print a table of EC2 instances
-
-Prints a counter, Name (tag), Instance ID, AMI, Launch Time, Public DNS,
-Private DNS, State, SSH key, Size, Availability Zone, Public IP and
-Private IP for each instance.
-"""
+"""ssh-hopper list: print a table of each source's instances"""
 
 import argparse
-from collections.abc import Collection, Mapping
+import dataclasses
+import re
+import sys
+from collections.abc import Callable
 
-from ssh_hopper.ec2_instance import EC2Instance, InstanceDetails
+from ssh_hopper import options, pager
+from ssh_hopper.providers import Instance, SkipSource, for_source
 
-# The instance states listed without -t: all but terminated.
+# The instance states listed without --all-states: all but terminated.
 LISTED_STATES = (
     "pending",
     "running",
@@ -24,104 +23,85 @@ LISTED_STATES = (
     "stopped",
 )
 
-# Column keys and their titles, in the order they are printed.
-COLUMNS = {
-    "counter": "Number",
-    "name": "Name (tag)",
-    "instance_id": "Instance ID",
-    "ami": "AMI",
-    "launch_time": "Launch Time",
-    "public_dns": "Public DNS",
-    "private_dns": "Private DNS",
-    "state": "State",
-    "ssh_key": "SSH Key",
-    "instance_type": "Size",
-    "az": "Region",
-    "public_ip": "Public IP",
-    "private_ip": "Private IP",
+# Column titles, and how to find each instance's value.
+COLUMNS: dict[str, Callable[[str, Instance], str]] = {
+    "Source": lambda source, i: source,
+    "Name (tag)": lambda source, i: i.name or "",
+    "Instance ID": lambda source, i: i.instance_id,
+    "State": lambda source, i: i.state,
+    "Address": lambda source, i: i.address,
+    "Launch Time": lambda source, i: i.details.get("launch_time", ""),
+    "Size": lambda source, i: i.details.get("instance_type", ""),
+    "Zone": lambda source, i: i.details.get("az", ""),
+    "Public IP": lambda source, i: i.details.get("public_ip", ""),
 }
 
 
-def column_widths(instances: Mapping[str, InstanceDetails]) -> list[int]:
-    """Return the width of each column, wide enough for every value"""
-    widths = {key: len(title) for key, title in COLUMNS.items()}
-    widths["counter"] = max(widths["counter"], len(str(len(instances))))
-    for instance_id, details in instances.items():
-        widths["instance_id"] = max(widths["instance_id"], len(instance_id))
-        for key, value in details.items():
-            widths[key] = max(widths[key], len(value))
-    return list(widths.values())
-
-
-def print_table(
-    ec2_instances: EC2Instance,
-    instance_ids: Collection[str] | None = None,
-    states: Collection[str] | None = None,
-) -> None:
-    """Print nicely formatted results to stdout"""
-    instances = ec2_instances.get_instances(instance_ids, states)
-    if not instances:
-        return
-    widths = column_widths(instances)
-    out_format = ("{{:>{}}} " + "{{:<{}}} " * (len(widths) - 1)).format(
-        *widths
-    )
-
-    print(out_format.format(*COLUMNS.values()))
-    print("".join(f"{'-' * width}+" for width in widths))
-
-    for counter, (i_id, i_details) in enumerate(
-        sorted(
-            instances.items(),
-            key=lambda kv: (
-                EC2Instance.natural_sort_key(kv[1]["name"]),
-                kv[0],
-            ),
-        )
-    ):
-        values = [str(counter)]
-        for key in COLUMNS:
-            if key in i_details:
-                values.append(i_details[key])
-            # Print 'Instance ID' after the 'Name (tag)' column.
-            if key == "name":
-                values.append(i_id)
-        print(out_format.format(*values))
+def natural_key(text: str) -> list[int | str]:
+    """Sort key putting web2 before web10"""
+    return [
+        int(part) if part.isdigit() else part.lower()
+        for part in re.split("([0-9]+)", text)
+    ]
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the list subcommand's arguments to parser"""
-    parser.epilog = "Arguments are used to create a whitelist filter."
-    parser.add_argument(
-        "-r",
-        "--region",
-        default=None,
-        help="EC2 region to use. (default: %(default)s)",
-    )
-    parser.add_argument(
-        "-i",
-        "--instance-ids",
-        metavar="ID",
-        nargs="+",
-        help="Filter by instance IDs.",
-    )
-    parser.add_argument(
-        "-p",
-        "--profile",
-        help="Specify an AWS session profile to use.",
-    )
+    options.add_arguments(parser, "list")
     parser.add_argument(
         "-t",
-        "--terminated",
+        "--all-states",
         action="store_true",
-        help="Include terminated instances.",
+        help="include terminated instances",
     )
+    parser.add_argument(
+        "--no-pager",
+        action="store_true",
+        help="print straight to the terminal, without a pager",
+    )
+
+
+def table(found: list[tuple[str, Instance]]) -> str:
+    """Return the instances as a table, its columns aligned"""
+    found = sorted(
+        found,
+        key=lambda pair: (
+            natural_key(pair[0]),
+            natural_key(pair[1].name or ""),
+            pair[1].instance_id,
+        ),
+    )
+    cells = [
+        [str(value(source, instance)) or "-" for value in COLUMNS.values()]
+        for source, instance in found
+    ]
+    widths = [
+        max([len(title), *(len(row[n]) for row in cells)])
+        for n, title in enumerate(COLUMNS)
+    ]
+    lines = [
+        " ".join(title.ljust(w) for title, w in zip(COLUMNS, widths)),
+        " ".join("-" * w for w in widths),
+    ]
+    lines.extend(
+        " ".join(cell.ljust(w) for cell, w in zip(row, widths))
+        for row in cells
+    )
+    return "".join(f"{line.rstrip()}\n" for line in lines)
 
 
 def run(args: argparse.Namespace) -> None:
-    """Print the instance table"""
-    # Every state but terminated, or every state with -t.
-    states = None if args.terminated else LISTED_STATES
-
-    ec2_instances = EC2Instance(profile=args.profile, region=args.region)
-    print_table(ec2_instances, args.instance_ids, states)
+    """Print the chosen sources' instances"""
+    config = options.load_config(args)
+    states = () if args.all_states else LISTED_STATES
+    found: list[tuple[str, Instance]] = []
+    for source in options.chosen_sources(args, config):
+        provider = for_source(dataclasses.replace(source, states=states))
+        try:
+            found.extend((source.name, i) for i in provider.instances())
+        except SkipSource as reason:
+            print(
+                f"ssh-hopper: skipping source {source.name}: {reason}",
+                file=sys.stderr,
+            )
+    pager.show(table(found), use_pager=not args.no_pager)

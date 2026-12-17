@@ -103,9 +103,14 @@ class EC2Provider:
 
     def filters(self) -> list[FilterTypeDef]:
         """The DescribeInstances filters for the source"""
-        filters: list[FilterTypeDef] = [
-            {"Name": "instance-state-name", "Values": list(self.source.states)}
-        ]
+        filters: list[FilterTypeDef] = []
+        if self.source.states:
+            filters.append(
+                {
+                    "Name": "instance-state-name",
+                    "Values": list(self.source.states),
+                }
+            )
         filters.extend(
             {"Name": name, "Values": list(values)}
             for name, values in self.source.filters.items()

@@ -7,32 +7,15 @@
 
 import sys
 import textwrap
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from aws import FakeAWS
-from fakes import PROD, FakeEC2Client, host_block
+from fakes import PROD, host_block
 
 from ssh_hopper import cli
-from ssh_hopper.ec2_instance import EC2Instance
 from ssh_hopper.providers import ec2
-
-UseEC2 = Callable[[FakeEC2Client], FakeEC2Client]
-
-
-@pytest.fixture(name="use_ec2")
-def fixture_use_ec2(monkeypatch: pytest.MonkeyPatch) -> UseEC2:
-    """Return a function that makes ssh-hopper talk to a fake EC2 API"""
-
-    def use(client: FakeEC2Client) -> FakeEC2Client:
-        monkeypatch.setattr(
-            EC2Instance, "ec2_connect", lambda *_args, **_kwargs: client
-        )
-        return client
-
-    return use
 
 
 class Hop:
