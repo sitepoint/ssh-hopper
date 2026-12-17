@@ -81,7 +81,11 @@ def test_a_single_profile_run_keeps_other_accounts_keys(
         + "\n[staging]\nProxyJump: 192.0.2.20\n",
         encoding="utf-8",
     )
-    hopper.run([WEB0], {WEB0["InstanceId"]: console_with_keys(ED25519)})
+    hopper.run(
+        [WEB0],
+        {WEB0["InstanceId"]: console_with_keys(ED25519)},
+        profile="prod",
+    )
 
     hopper.run([DB0], profile="staging")
 

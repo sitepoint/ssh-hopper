@@ -54,3 +54,21 @@ def test_plain_host_names_are_kept(hopper: Hopper) -> None:
     hopper.run([make_instance("i-0ccccccccccccccc3", "db_1-a.example")])
 
     assert hopper.hosts() == ["db_1-a.example"]
+
+
+def test_instances_that_share_a_name_are_both_skipped(
+    hopper: Hopper, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Neither can be told to be the right one, so neither is trusted"""
+    hopper.run(
+        [
+            WEB0,
+            make_instance("i-0ccccccccccccccc3", "db0.example.internal"),
+            make_instance("i-0ddddddddddddddd4", "db0.example.internal"),
+        ]
+    )
+
+    assert hopper.hosts() == ["web0.example.internal"]
+    warnings = capsys.readouterr().err
+    assert "i-0ccccccccccccccc3" in warnings
+    assert "i-0ddddddddddddddd4" in warnings
