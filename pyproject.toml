@@ -42,6 +42,8 @@ only-include = [
   "/COPYING",
   "/CONTRIBUTING.md",
   "/README.md",
+  "/SECURITY.md",
+  "/docs",
   "/pyproject.toml",
   "/src/ssh_hopper/",
   "/tests",

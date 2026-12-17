@@ -1,61 +1,164 @@
 # ssh-hopper
 
-ssh-hopper writes an SSH client configuration with a `Host` entry for
-each of your EC2 instances, named after its `Name` tag, so you can
-`ssh web0.example.internal` to any instance, including those reachable
-only through a bastion host. It sets each entry's `HostKeyAlias` to the
-instance ID, so a new instance that reuses an old one's private IP
-address never trips SSH's "remote host identification has changed"
-warning. It also reads each instance's host keys from its EC2 console
-output at first boot, so SSH can trust them without asking.
+ssh-hopper writes your SSH client configuration for you: a `Host` entry
+for each of your EC2 instances, named after its `Name` tag, with the
+bastion to reach it through and the host keys to trust it by. After
+`ssh-hopper refresh`, `ssh web0` works for every instance in every
+account you configure, even those with only private addresses, and
+without SSH asking you to trust a key you have no way to check.
 
-It is early in development: the configuration format and command line
-will change before the first release.
+```
+$ ssh-hopper refresh
+$ ssh web0
+admin@web0:~$
+```
+
+- **One entry per instance**, from `DescribeInstances`, in as many
+  accounts and regions as you like, each with SSH directives of its own
+  (a `ProxyJump` through that account's bastion, say).
+- **Host keys you can trust.** cloud-init prints each new instance's host
+  keys to its serial console. ssh-hopper reads them through the EC2 API,
+  with your own credentials, so nothing between you and the instance can
+  change them, and SSH trusts them without asking.
+- **No warnings when addresses are reused.** Keys are filed under the
+  instance ID, which AWS never reuses, so a new instance on an old one's
+  private IP is a new host, and a changed key really is a changed key.
+- **Name tags are treated as untrusted.** Anyone who can tag an instance
+  chooses its name, so names are checked before they reach your SSH
+  configuration (see [Security](docs/security.md)).
+- **Keys can be published** by someone with console access, for users
+  whose credentials can't read consoles, signed with SSH or OpenPGP.
+
+It is free software, under the GNU GPL, version 3 or later.
 
 ## Installation
 
-```
-pipx install .
-```
+From PyPI, once released, with [pipx](https://pipx.pypa.io/) or
+[uv](https://docs.astral.sh/uv/):
 
-## Usage
-
-```
-ssh-hopper refresh    # write ~/.config/ssh-hopper/hosts/<source>.conf for each source
-ssh-hopper list       # print a table of instances
+```bash
+pipx install ssh-hopper        # or: uv tool install ssh-hopper
 ```
 
-`refresh` reads `~/.config/ssh-hopper/config.toml` (or under
-`$XDG_CONFIG_HOME`), and any `config.d/*.toml` beside it. Each
-`[[source]]` is somewhere to find instances: an AWS account, reached
-through a profile, in one or more regions.
+From a checkout, `pipx install .`. With Nix, the flake provides the
+package, for `nix run github:sitepoint/ssh-hopper -- refresh` or as an
+input to a NixOS or home-manager configuration.
 
-```toml
-[ssh]                       # directives for every host
-User = "admin"
+ssh-hopper needs Python 3.11 or newer, and boto3. Checking signed keys
+needs OpenSSH's `ssh-keygen`, or GnuPG's `gpgv`.
 
-[[source]]
-name = "prod"
-aws_profile = "prod"
-regions = ["us-east-1", "eu-west-1"]   # default: the profile's region
+## Quick start
 
-[source.ssh]                # directives for this source's hosts
-ProxyJump = "192.0.2.10"
+1. Make sure the AWS CLI works for each account, through a profile in
+   `~/.aws/config` (`aws --profile prod ec2 describe-instances`). See
+   [IAM permissions](docs/iam.md) for what the credentials need.
+2. Write `~/.config/ssh-hopper/config.toml`:
 
-[[match]]                   # directives for hosts matching a pattern
-pattern = 'db[0-9]+\..*'
-ssh = { ForwardAgent = false }
-```
+   ```toml
+   [ssh]                    # directives for every host
+   User = "admin"
 
-Then add this line to the top of `~/.ssh/config`:
+   [[source]]
+   name = "prod"
+   aws_profile = "prod"
+   regions = ["us-east-1"]  # default: the profile's own region
 
-```
-Include ~/.config/ssh-hopper/hosts/*.conf
-```
+   [source.ssh]             # directives for this source's hosts
+   ProxyJump = "bastion.example.com"
+   ```
 
-Deleting a source from the config deletes its files at the next
-refresh. `-S NAME`, or `$SSH_HOPPER_SOURCE`, refreshes only some
-sources; the others keep their hosts from before.
+3. Add one line to the top of `~/.ssh/config`:
+
+   ```
+   Include ~/.config/ssh-hopper/hosts/*.conf
+   ```
+
+4. Run `ssh-hopper refresh`, and again whenever instances come and go:
+   by hand, or from a systemd timer or cron job.
+
+`ssh-hopper list` prints a table of every source's instances.
+
+## Use cases
+
+- **Private instances behind a bastion or VPN.** Each source's
+  `ProxyJump`, or any other directive, applies to all of its hosts, so
+  reaching a private instance is `ssh name`, with no addresses to look
+  up.
+- **Many accounts.** One source per account, each with its own
+  credentials, bastion and settings, in `config.d/` if you like one file
+  per account. Removing a source removes its hosts.
+- **Fleets that change.** Auto Scaling groups and rebuilt instances get
+  entries at the next refresh, and their keys from their consoles, so
+  SSH never asks you to trust a key on faith, nor warns that one has
+  changed because an address was reused.
+- **Teams where few can read consoles.** One person or a scheduled job
+  with `ec2:GetConsoleOutput` publishes the keys (to S3, a web server or
+  a shared file); everyone else's ssh-hopper reads them, checking a
+  signature where the file travels over plain HTTP.
+
+## Limitations
+
+- **EC2 only, for now.** Sources come from providers, and EC2 is the only
+  one. The interface is small (list instances, read a console), so
+  others can be added.
+- **Host keys come from the first boot.** The console keeps only the
+  latest boot's output, so keys must be read before an instance's first
+  reboot. Run `refresh` soon after launching instances, or publish keys
+  from something that does. Instances launched from images with baked-in
+  keys, or without cloud-init, show none.
+- **It needs a working SSH path.** ssh-hopper writes configuration; it
+  doesn't open tunnels, run agents or manage users and authorized keys.
+  You still need a bastion, VPN or other route, and an account on the
+  instance.
+- **Names come from tags.** Instances without a usable `Name` are left
+  out, unless a `fallback_template` or `[[override]]` names them.
+- **Refreshing is up to you.** Nothing runs in the background; an entry
+  is as current as the last `refresh`.
+
+## Similar tools
+
+- **[ec2ssh](https://github.com/mirakui/ec2ssh)** (Ruby), the
+  **aws-ssh-config** scripts (for example
+  [avpines/aws-ssh-config](https://github.com/avpines/aws-ssh-config)),
+  [aws-ssh-sync](https://github.com/sjednac/aws-ssh-sync) and
+  [generate-ssh-configs](https://pkg.go.dev/github.com/danihodovic/generate-ssh-configs)
+  (Go, several clouds) also write `Host` entries from EC2 tags. What
+  ssh-hopper adds is the host-key side: keys read from the console and
+  filed by instance ID, published keys with signatures, and treating tag
+  values as untrusted input.
+- **[AWS Systems Manager Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html)**
+  carries SSH through an agent on the instance, with no inbound port or
+  bastion, and can log sessions. It needs the agent, an instance role
+  and the AWS CLI's plugin on each client.
+- **[EC2 Instance Connect Endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-using-eice.html)**
+  opens a tunnel to a private instance through an endpoint in the VPC,
+  with `aws ec2-instance-connect open-tunnel` as a `ProxyCommand`.
+
+These complement ssh-hopper rather than replace it: either can be the
+`ProxyCommand` in a source's `[source.ssh]`, with ssh-hopper still
+naming the hosts and finding their keys. Teleport, Tailscale SSH and
+similar products replace SSH access management altogether.
+
+## Documentation
+
+Using it:
+
+- [Configuration](docs/configuration.md): every setting of
+  `config.toml`: sources, matches, overrides, names and templates
+- [Listing instances](docs/list.md): `ssh-hopper list`, and its pager
+- [IAM permissions](docs/iam.md): what users and publishers need
+
+How it works:
+
+- [Host keys](docs/host-keys.md): where keys come from, the
+  `host_keys` policies, and what is kept
+- [Publishing host keys](docs/publishing-keys.md): `export-keys`,
+  hosting the file, and signing it with SSH or OpenPGP
+- [Security](docs/security.md): who can affect your SSH configuration,
+  and how far
+
+Working on it: [CONTRIBUTING.md](CONTRIBUTING.md), and
+[SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## History
 
