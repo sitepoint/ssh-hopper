@@ -40,6 +40,7 @@ packages = ["src/ssh_hopper"]
 only-include = [
   "/CHANGELOG.md",
   "/COPYING",
+  "/CONTRIBUTING.md",
   "/README.md",
   "/pyproject.toml",
   "/src/ssh_hopper/",
