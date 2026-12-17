@@ -9,6 +9,12 @@ geti tools. Changes from those:
 
 ### Changed
 
+- `export-keys` writes the host keys a refresh found, as JSON or TOML,
+  for users without console access; a source's `host_keys_url` (a
+  file, `https://`, signed `http://` or `s3://`) reads them, checked
+  against an SSH or OpenPGP signature when `host_keys_signature` is set,
+  and refused when older than the last used or than
+  `host_keys_max_age_days`.
 - Each source chooses how far to trust host keys: `host_keys =
   "console"` (the default), `"console-strict"` (refuse hosts whose keys
   are unknown) or `"off"`.
