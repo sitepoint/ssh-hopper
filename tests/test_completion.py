@@ -53,9 +53,13 @@ def test_completing_does_not_load_the_aws_libraries(tmp_path: Path) -> None:
             f"raise ImportError('{package} was loaded')\n", encoding="utf-8"
         )
 
-    answers = complete(
-        "ssh-hopper list --no", tmp_path, PYTHONPATH=str(shadows)
+    # In front of any path already given, which may be where the
+    # dependencies are, as it is in a Nix build.
+    path = os.pathsep.join(
+        filter(None, [str(shadows), os.environ.get("PYTHONPATH")])
     )
+
+    answers = complete("ssh-hopper list --no", tmp_path, PYTHONPATH=path)
 
     assert answers == ["--no-pager"]
 
