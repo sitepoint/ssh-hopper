@@ -5,10 +5,10 @@
 
 """Host keys that EC2 instances report on their console at first boot"""
 
-import os
 from collections.abc import Mapping
 from os import PathLike
-from pathlib import Path
+
+from ssh_hopper.files import write_private
 
 BEGIN = "-----BEGIN SSH HOST KEY KEYS-----"
 END = "-----END SSH HOST KEY KEYS-----"
@@ -75,17 +75,13 @@ def read_known_hosts(path: str | PathLike[str]) -> dict[str, list[str]]:
 def write_known_hosts(
     path: str | PathLike[str], host_keys: Mapping[str, list[str]]
 ) -> None:
-    """Write {instance ID: [keys]} as a known_hosts file
-
-    The file is replaced in one step, because keys an instance no longer
-    shows on its console could not be read again if a partly written
-    file lost them.
-    """
-    path = Path(path)
-    temporary = path.with_name(f".{path.name}.tmp")
-    with open(temporary, "w", encoding="utf-8") as file_handler:
-        file_handler.write(HEADER)
-        for instance_id, keys in sorted(host_keys.items()):
-            for key in keys:
-                file_handler.write(f"{instance_id} {key}\n")
-    os.replace(temporary, path)
+    """Write {instance ID: [keys]} as a known_hosts file"""
+    write_private(
+        path,
+        HEADER
+        + "".join(
+            f"{instance_id} {key}\n"
+            for instance_id, keys in sorted(host_keys.items())
+            for key in keys
+        ),
+    )

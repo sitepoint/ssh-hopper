@@ -7,6 +7,7 @@
 
 from os import PathLike
 
+from ssh_hopper.files import write_private
 from ssh_hopper.host_map import HostMap
 
 
@@ -14,13 +15,15 @@ def write_ssh_config(
     host_ssh_configs: HostMap, outfile: str | PathLike[str]
 ) -> None:
     """Write hosts configuration in SSH config file format"""
-    with open(outfile, "w", encoding="utf-8") as file_handler:
-        for host, settings in host_ssh_configs.items():
-            if "_comment" in settings:
-                file_handler.write(f"# {settings['_comment']}\n")
-            file_handler.write(f"Host {host}\n")
-            for key, value in [
-                (x, y) for x, y in settings.items() if not x.startswith("_")
-            ]:
-                file_handler.write(f"  {key} {value}\n")
-            file_handler.write("\n")
+    lines = []
+    for host, settings in host_ssh_configs.items():
+        if "_comment" in settings:
+            lines.append(f"# {settings['_comment']}")
+        lines.append(f"Host {host}")
+        lines.extend(
+            f"  {key} {value}"
+            for key, value in settings.items()
+            if not key.startswith("_")
+        )
+        lines.append("")
+    write_private(outfile, "".join(f"{line}\n" for line in lines))
