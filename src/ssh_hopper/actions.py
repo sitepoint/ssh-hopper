@@ -3,17 +3,28 @@
 # This file is part of ssh-hopper, licensed under the GNU General Public
 # License, version 3 or (at your option) any later version.  See COPYING.
 
+"""Building SSH client configuration, and writing it out"""
 
-def generate_host_ssh_configs(config, host_ip_map):
+from collections.abc import Mapping
+from os import PathLike
+
+from ssh_hopper.host_map import HostMap
+
+
+def generate_host_ssh_configs(
+    config: Mapping[str, str], host_ip_map: HostMap
+) -> HostMap:
     """Generate host-specific SSH configurations"""
-    results = {}
+    results: HostMap = {}
     for host_name_tag, host_settings in host_ip_map.items():
         host_settings.update(config)
         results.update({host_name_tag: host_settings})
     return results
 
 
-def write_ssh_config(host_ssh_configs, outfile):
+def write_ssh_config(
+    host_ssh_configs: HostMap, outfile: str | PathLike[str]
+) -> None:
     """Write hosts configuration in SSH config file format"""
     with open(outfile, "w", encoding="utf-8") as file_handler:
         for host, settings in host_ssh_configs.items():

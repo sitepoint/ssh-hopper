@@ -6,14 +6,17 @@
 """Host keys that EC2 instances report on their console at first boot"""
 
 import os
+from collections.abc import Mapping
+from os import PathLike
 from pathlib import Path
 
 BEGIN = "-----BEGIN SSH HOST KEY KEYS-----"
 END = "-----END SSH HOST KEY KEYS-----"
 
 HEADER = (
-    "# Written by ssh-hopper from EC2 console output, and rewritten on each run.\n"
-    "# Hosts are named by instance ID, which ssh-hopper sets as HostKeyAlias.\n"
+    "# Written by ssh-hopper from EC2 console output, and rewritten on\n"
+    "# each run.  Hosts are named by instance ID, which ssh-hopper sets\n"
+    "# as HostKeyAlias.\n"
 )
 
 # DSA keys are absent: OpenSSH no longer accepts them.
@@ -26,15 +29,15 @@ KEY_TYPES = {
 }
 
 
-def parse_console_host_keys(output):
+def parse_console_host_keys(output: str | None) -> list[str]:
     """Return the host keys cloud-init printed to an instance's console
 
     Each key is returned as "<type> <base64>", without its comment. If the
     console holds more than one key block and they disagree, none of them
     can be told apart from a forgery, so no keys are returned.
     """
-    blocks = []
-    keys = None
+    blocks: list[list[str]] = []
+    keys: list[str] | None = None
     for line in (output or "").splitlines():
         if line == BEGIN:
             keys = []
@@ -50,12 +53,12 @@ def parse_console_host_keys(output):
     return blocks[0]
 
 
-def read_known_hosts(path):
+def read_known_hosts(path: str | PathLike[str]) -> dict[str, list[str]]:
     """Return {instance ID: [keys]} from a file write_known_hosts wrote
 
     A missing file is the same as an empty one.
     """
-    host_keys = {}
+    host_keys: dict[str, list[str]] = {}
     try:
         with open(path, encoding="utf-8") as file_handler:
             for line in file_handler:
@@ -69,7 +72,9 @@ def read_known_hosts(path):
     return host_keys
 
 
-def write_known_hosts(path, host_keys):
+def write_known_hosts(
+    path: str | PathLike[str], host_keys: Mapping[str, list[str]]
+) -> None:
     """Write {instance ID: [keys]} as a known_hosts file
 
     The file is replaced in one step, because keys an instance no longer

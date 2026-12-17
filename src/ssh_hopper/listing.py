@@ -10,250 +10,77 @@ Private DNS, State, SSH key, Size, Availability Zone, Public IP and
 Private IP for each instance.
 """
 
-import re
-import sys
-from collections import OrderedDict
-from pathlib import Path
+import argparse
+from collections.abc import Collection, Mapping
 
-import boto3
-import botocore.credentials
-import botocore.exceptions
-import botocore.session
+from ssh_hopper.ec2_instance import EC2Instance, InstanceDetails
+
+# Column keys and their titles, in the order they are printed.
+COLUMNS = {
+    "counter": "Number",
+    "name": "Name (tag)",
+    "instance_id": "Instance ID",
+    "ami": "AMI",
+    "launch_time": "Launch Time",
+    "public_dns": "Public DNS",
+    "private_dns": "Private DNS",
+    "state": "State",
+    "ssh_key": "SSH Key",
+    "instance_type": "Size",
+    "az": "Region",
+    "public_ip": "Public IP",
+    "private_ip": "Private IP",
+}
 
 
-class EC2Instance:
-    """Facilitate connecting to the AWS EC2 API to retrieve instance data"""
+def column_widths(instances: Mapping[str, InstanceDetails]) -> list[int]:
+    """Return the width of each column, wide enough for every value"""
+    widths = {key: len(title) for key, title in COLUMNS.items()}
+    widths["counter"] = max(widths["counter"], len(str(len(instances))))
+    for instance_id, details in instances.items():
+        widths["instance_id"] = max(widths["instance_id"], len(instance_id))
+        for key, value in details.items():
+            widths[key] = max(widths[key], len(value))
+    return list(widths.values())
 
-    def __init__(
-        self,
-        region: str | None = None,
-        profile_name: str | None = None,
-    ) -> None:
-        """Initialise variables"""
-        self.region = region
-        session_args = {}
-        if profile_name:
-            session_args["profile_name"] = profile_name
-        self.session = self.get_session(session_args)
-        self.ec2 = self.ec2_connect()
-        self.reservations = None
 
-    @staticmethod
-    def _natural_sort_key(str_for_sort):
-        """Return a key for a natrually-sorted list (aka. version sort)
+def print_table(
+    ec2_instances: EC2Instance,
+    instance_ids: Collection[str] | None = None,
+    ignore_list: Mapping[str, str] | None = None,
+) -> None:
+    """Print nicely formatted results to stdout"""
+    instances = ec2_instances.get_instances(instance_ids, ignore_list)
+    if not instances:
+        return
+    widths = column_widths(instances)
+    out_format = ("{{:>{}}} " + "{{:<{}}} " * (len(widths) - 1)).format(
+        *widths
+    )
 
-        Based on the implementation documented here:
-        https://stackoverflow.com/questions/4836710/does-python-have-a-built-in-function-for-string-natural-sort
-        """
+    print(out_format.format(*COLUMNS.values()))
+    print("".join(f"{'-' * width}+" for width in widths))
 
-        def convert(text):
-            if text.isdigit():
-                return int(text)
-            return text.lower()
-
-        return [convert(c) for c in re.split("([0-9]+)", str_for_sort)]
-
-    @staticmethod
-    def _get_local_time(utc_datetime, ts_format="%Y-%m-%d %H:%M:%S"):
-        """Return a localtime string from a UTC time string"""
-        return utc_datetime.astimezone().strftime(ts_format)
-
-    @staticmethod
-    def _tag_value_lookup(tag_name, tags):
-        """Lookup the value of a given tag
-
-        tags is a list of dicts in the following format:
-        [{'Key': 'string', 'Value': 'string'},]
-        """
-        if tags:
-            for tag in tags:
-                if tag["Key"] == tag_name:
-                    return tag["Value"]
-        return None
-
-    @staticmethod
-    def _calculate_column_width(columns, instances):
-        """Calculate column width and populate into 'widths' key"""
-        counter = 0
-        for i_id, i_details in list(instances.items()):
-            counter += 1
-            # Update the instance ID column width.
-            if len(i_id) > columns["widths"]["instance_id"]:
-                columns["widths"]["instance_id"] = len(i_id)
-            # Update other instance attribute column widths.
-            for i_detail_k, i_detail_v in list(i_details.items()):
-                if len(str(i_detail_v)) > columns["widths"][i_detail_k]:
-                    columns["widths"][i_detail_k] = len(str(i_detail_v))
-        # Update the counter column width.
-        if len(str(counter)) > columns["widths"]["counter"]:
-            columns["widths"].update({"counter": len(str(counter))})
-
-    def _update_reservations(self, instance_ids=None):
-        """Update EC2 reservation cache"""
-        if instance_ids is None:
-            instance_ids = ()
-        try:
-            self.reservations = self.ec2.describe_instances(
-                InstanceIds=instance_ids
-            ).get("Reservations", [])
-        except botocore.exceptions.ClientError as error:
-            print(
-                f"Could not fetch EC2 instance information.\n{error}",
-                file=sys.stderr,
-            )
-
-    def _get_reservations(self, instance_ids=None, refresh=False):
-        """Return EC2 reservations, from cache if possible"""
-        if refresh or not self.reservations:
-            self._update_reservations()
-        result = []
-        if instance_ids:
-            result.extend(
-                [
-                    i
-                    for i in self.reservations
-                    if i["Instances"][0]["InstanceId"] in instance_ids
-                ]
-            )
-        elif self.reservations:
-            result.extend(self.reservations)
-        return result
-
-    def _get_instance_results(
-        self, instance_ids=None, ignore_list=None, refresh=False
-    ):
-        """Return printable data for requested instances
-
-        Defaults to returning all instances if no filter specified.
-        """
-        results = {}
-        result = {}
-        if ignore_list is None:
-            ignore_list = {}
-        if instance_ids is None:
-            instance_ids = ()
-        try:
-            instances = [
-                i["Instances"][0]
-                for i in self._get_reservations(instance_ids, refresh=refresh)
-            ]
-        except (IndexError, KeyError):
-            print(
-                "Instance information absent from AWS reservations response",
-                file=sys.stderr,
-            )
-            raise
-        for instance in instances:
-            result = {
-                "name": self._tag_value_lookup("Name", instance.get("Tags"))
-                or "",
-                "ami": instance["ImageId"],
-                "launch_time": self._get_local_time(instance["LaunchTime"]),
-                "public_dns": instance.get("PublicDnsName"),
-                "private_dns": instance["PrivateDnsName"],
-                "state": instance["State"]["Name"],
-                "ssh_key": instance.get("KeyName"),
-                "instance_type": instance["InstanceType"],
-                "az": instance["Placement"]["AvailabilityZone"],
-                "public_ip": instance.get("PublicIpAddress", ""),
-                "private_ip": instance.get("PrivateIpAddress"),
-            }
-            for key, value in list(ignore_list.items()):
-                if key in result and result[key].lower() == value.lower():
-                    break
-            else:
-                instance_id = instance["InstanceId"]
-                results[instance_id] = result
-        return results
-
-    def get_session(self, session_args: dict[str, str] | None = None) -> None:
-        """Set up a session
-
-        Make sure to use the local session cache if available.
-        """
-        if not session_args:
-            session_args = {}
-        if not session_args.get("region_name"):
-            session_args["region_name"] = self.region
-        session_cache_dir = str(Path("~/.aws/cli/cache").expanduser())
-        session = botocore.session.Session(
-            profile=session_args.get("profile_name")
+    for counter, (i_id, i_details) in enumerate(
+        sorted(
+            instances.items(),
+            key=lambda kv: (
+                EC2Instance.natural_sort_key(kv[1]["name"]),
+                kv[0],
+            ),
         )
-        session.get_component("credential_provider").get_provider(
-            "assume-role"
-        ).cache = botocore.credentials.JSONFileCache(session_cache_dir)
-        return boto3.Session(botocore_session=session, **session_args)
-
-    def ec2_connect(self):
-        """Establish a connection to the EC2 API"""
-        self.ec2 = self.session.client("ec2", region_name=self.region)
-        if not self.ec2:
-            print(
-                "Error: Unknown failure connecting to endpoint.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        return self.ec2
-
-    def print(self, instance_ids=None, ignore_list=None):
-        """Print nicely formatted results to stdout"""
-        counter = 0
-        if ignore_list is None:
-            ignore_list = {}
-
-        if instances := self._get_instance_results(instance_ids, ignore_list):
-            # Initialise column titles and widths.
-            columns = {"names": OrderedDict()}
-            for key, value in (
-                ("counter", "Number"),
-                ("name", "Name (tag)"),
-                ("instance_id", "Instance ID"),
-                ("ami", "AMI"),
-                ("launch_time", "Launch Time"),
-                ("public_dns", "Public DNS"),
-                ("private_dns", "Private DNS"),
-                ("state", "State"),
-                ("ssh_key", "SSH Key"),
-                ("instance_type", "Size"),
-                ("az", "Region"),
-                ("public_ip", "Public IP"),
-                ("private_ip", "Private IP"),
-            ):
-                columns["names"].update({key: value})
-
-            columns["widths"] = OrderedDict()
-            for c_name, c_value in list(columns["names"].items()):
-                columns["widths"].update({c_name: len(c_value)})
-
-            self._calculate_column_width(columns, instances)
-
-            out_format = (
-                "{{:>{}}} " + "{{:<{}}} " * (len(columns["widths"]) - 1)
-            ).format(*list(columns["widths"].values()))
-
-            # Output header.
-            print(out_format.format(*list(columns["names"].values())))
-            for i in columns["names"]:
-                print(f"{'-' * columns['widths'][i]}+", end="")
-            print()
-
-            # Print results.
-            for i_id, i_details in sorted(
-                list(instances.items()),
-                key=lambda kv: (self._natural_sort_key(kv[1]["name"]), kv[0]),
-            ):
-                values = [counter]
-                for value in columns["names"]:
-                    if value in i_details:
-                        values.append(str(instances[i_id][value]))
-                    # Print 'Instance ID' after the 'Name (tag)' column.
-                    if value == "name":
-                        values.append(i_id)
-                print(out_format.format(*values))
-                counter += 1
+    ):
+        values = [str(counter)]
+        for key in COLUMNS:
+            if key in i_details:
+                values.append(i_details[key])
+            # Print 'Instance ID' after the 'Name (tag)' column.
+            if key == "name":
+                values.append(i_id)
+        print(out_format.format(*values))
 
 
-def add_arguments(parser):
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the list subcommand's arguments to parser"""
     parser.epilog = "Arguments are used to create a whitelist filter."
     parser.add_argument(
@@ -282,26 +109,11 @@ def add_arguments(parser):
     )
 
 
-def run(args):
+def run(args: argparse.Namespace) -> None:
     """Print the instance table"""
     ignore_list = {"state": "terminated"}
     if args.terminated:
         ignore_list.pop("state", None)
 
-    try:
-        try:
-            ec2_instances = EC2Instance(
-                region=args.region,
-                profile_name=args.profile,
-            )
-            ec2_instances.print(args.instance_ids, ignore_list)
-        except (
-            botocore.exceptions.EndpointConnectionError,
-            botocore.exceptions.NoCredentialsError,
-            botocore.exceptions.NoRegionError,
-        ) as err:
-            print(err, file=sys.stderr)
-            sys.exit(1)
-    except KeyboardInterrupt:
-        print("\nAborting.", file=sys.stderr)
-        sys.exit(130)
+    ec2_instances = EC2Instance(profile=args.profile, region=args.region)
+    print_table(ec2_instances, args.instance_ids, ignore_list)

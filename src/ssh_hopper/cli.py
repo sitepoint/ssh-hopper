@@ -8,6 +8,8 @@
 import argparse
 import sys
 
+import botocore.exceptions
+
 from ssh_hopper import __version__, listing, refresh
 
 COMMANDS = {
@@ -19,7 +21,7 @@ COMMANDS = {
 }
 
 
-def main():
+def main() -> None:
     """Begin execution"""
     parser = argparse.ArgumentParser(prog="ssh-hopper")
     parser.add_argument(
@@ -35,4 +37,15 @@ def main():
         # As git does: a bare command shows what it can do, and fails.
         parser.print_help()
         sys.exit(1)
-    COMMANDS[args.command][0].run(args)
+    try:
+        COMMANDS[args.command][0].run(args)
+    except (
+        botocore.exceptions.EndpointConnectionError,
+        botocore.exceptions.NoCredentialsError,
+        botocore.exceptions.NoRegionError,
+    ) as err:
+        print(err, file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nAborting.", file=sys.stderr)
+        sys.exit(130)
