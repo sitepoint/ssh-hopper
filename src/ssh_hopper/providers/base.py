@@ -5,6 +5,7 @@
 
 """What every provider offers"""
 
+import datetime
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -21,6 +22,8 @@ class Instance:
     # What SSH connects to: a private DNS name or address.
     address: str
     state: str
+    # When it last started, in UTC, if the provider knows.
+    launched: datetime.datetime | None = None
     # Everything `list` prints, by column.
     details: dict[str, str] = field(default_factory=dict)
 

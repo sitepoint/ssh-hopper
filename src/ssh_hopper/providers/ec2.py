@@ -134,6 +134,7 @@ class EC2Provider:
                         address=found.get("PrivateDnsName")
                         or found.get("PrivateIpAddress", ""),
                         state=found["State"]["Name"],
+                        launched=found.get("LaunchTime"),
                         details={
                             "ami": found.get("ImageId", ""),
                             "launch_time": local_time(found["LaunchTime"]),

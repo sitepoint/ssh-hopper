@@ -6,9 +6,14 @@
 """Tests for each source's host key policy, and for asking AWS no more
 than needed."""
 
+import datetime
+from typing import Any
+
 import pytest
 from conftest import Hop
 from fakes import ED25519, PROD, WEB0, console_with_keys
+
+from ssh_hopper import clock
 
 
 def test_with_host_keys_off_no_console_is_read(prod: Hop) -> None:
@@ -55,3 +60,57 @@ def test_an_unknown_policy_is_an_error(
     assert "host_keys must be 'console', 'console-strict', 'off'" in (
         capsys.readouterr().err
     )
+
+
+NOW = datetime.datetime(2026, 12, 17, 3, 0, tzinfo=datetime.timezone.utc)
+
+
+def launched(minutes_ago: int) -> dict[str, Any]:
+    """Return WEB0, launched some minutes before NOW"""
+    instance = dict(WEB0)
+    instance["LaunchTime"] = NOW - datetime.timedelta(minutes=minutes_ago)
+    return instance
+
+
+@pytest.fixture(name="clock")
+def fixture_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make NOW the time"""
+    monkeypatch.setattr(clock, "now", lambda: NOW)
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_console_long_without_keys_is_not_asked_again(prod: Hop) -> None:
+    """cloud-init prints keys within minutes of launch, or never will"""
+    account = prod.aws.account("prod")
+    prod.run(launched(minutes_ago=60))
+
+    prod.run(launched(minutes_ago=60))
+
+    assert len(account.calls("GetConsoleOutput")) == 1
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_console_just_launched_is_asked_again(prod: Hop) -> None:
+    """Its keys may not have been printed yet"""
+    account = prod.aws.account("prod")
+    prod.run(launched(minutes_ago=5))
+
+    account.consoles[WEB0["InstanceId"]] = console_with_keys(ED25519)
+    prod.run(launched(minutes_ago=5))
+
+    assert len(account.calls("GetConsoleOutput")) == 2
+    assert prod.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_restarted_instance_s_console_is_asked_once_more(
+    prod: Hop,
+) -> None:
+    """A new launch time is a new boot, which may print keys"""
+    account = prod.aws.account("prod")
+    prod.run(launched(minutes_ago=600))
+
+    prod.run(launched(minutes_ago=60))
+    prod.run(launched(minutes_ago=60))
+
+    assert len(account.calls("GetConsoleOutput")) == 2
