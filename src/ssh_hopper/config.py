@@ -57,6 +57,7 @@ class Source:
     states: tuple[str, ...] = DEFAULT_STATES
     allowed_names: re.Pattern[str] = DEFAULT_ALLOWED_NAMES
     host_template: str = "{name}"
+    fallback_template: str | None = None
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -227,6 +228,7 @@ def read_source(table: Any, where: str) -> Source:
         "states",
         "allowed_names",
         "host_template",
+        "fallback_template",
         "ssh",
     )
     name = reader.required("name")
@@ -254,6 +256,11 @@ def read_source(table: Any, where: str) -> Source:
         states=reader.strings("states") or DEFAULT_STATES,
         allowed_names=reader.pattern("allowed_names", DEFAULT_ALLOWED_NAMES),
         host_template=reader.template("host_template", "{name}"),
+        fallback_template=(
+            reader.template("fallback_template", "")
+            if "fallback_template" in table
+            else None
+        ),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:

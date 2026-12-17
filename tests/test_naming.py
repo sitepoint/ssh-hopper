@@ -211,3 +211,66 @@ def test_override_mistakes_are_reported(
     assert prod.run(WEB0) == 1
 
     assert message in capsys.readouterr().err
+
+
+FALLBACK_PROD = DEFAULT_PROD + 'fallback_template = "{source}-{instance_id}"\n'
+
+
+def test_a_fallback_names_an_instance_whose_name_is_refused(
+    prod: Hop,
+) -> None:
+    """Nobody loses access to a host over a space in its Name tag"""
+    prod.write(FALLBACK_PROD)
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0", "prod-i-0ddddddddddddddd4"]
+
+
+def test_a_fallback_names_instances_whose_names_clash(prod: Hop) -> None:
+    """Each gets a name of its own, rather than none"""
+    prod.write(FALLBACK_PROD)
+    twin = make_instance("i-0eeeeeeeeeeeeeee5", "web0")
+
+    prod.run(WEB0, twin)
+
+    assert prod.hosts("prod") == [
+        "prod-i-0aaaaaaaaaaaaaaa1",
+        "prod-i-0eeeeeeeeeeeeeee5",
+    ]
+
+
+def test_a_fallback_must_be_allowed_too(prod: Hop) -> None:
+    """The fallback is a name like any other"""
+    prod.write(DEFAULT_PROD + 'fallback_template = "{instance_id}.x"\n')
+
+    prod.run(WEB0, ODD)
+
+    assert prod.hosts("prod") == ["web0"]
+
+
+def test_a_skipped_instance_s_warning_shows_how_to_name_it(
+    prod: Hop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An override, ready to paste into the config"""
+    prod.write(DEFAULT_PROD)
+
+    prod.run(WEB0, ODD)
+
+    assert capsys.readouterr().err.endswith(
+        "  To name it, add to the config:\n"
+        "    [[override]]\n"
+        '    instance_id = "i-0ddddddddddddddd4"\n'
+        '    host = "..."\n'
+    )
+
+
+def test_a_fallback_names_an_instance_without_a_name_tag(prod: Hop) -> None:
+    """Unnamed instances are reachable too, when there is a fallback"""
+    prod.write(FALLBACK_PROD)
+    unnamed = make_instance("i-0ffffffffffffff6", "")
+    unnamed["Tags"] = []
+
+    prod.run(WEB0, unnamed)
+
+    assert prod.hosts("prod") == ["web0", "prod-i-0ffffffffffffff6"]

@@ -13,6 +13,7 @@ the entry to every host the user connects to.
 """
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import NamedTuple
@@ -31,6 +32,45 @@ class Candidate(NamedTuple):
     allowed: re.Pattern[str] | None = None
     # SSH directives an override gives this host alone.
     ssh: Mapping[str, str] = MappingProxyType({})
+    # The name to use instead, from the source's fallback_template, if
+    # this one is refused.
+    fallback: str | None = None
+
+
+def problem(
+    candidate: Candidate,
+    owners: Mapping[str, int],
+    reserved: Mapping[str, str],
+) -> str | None:
+    """Return why a candidate's name can't be used, if it can't"""
+    if not SAFE_NAME.fullmatch(candidate.name):
+        return f"its name {candidate.name!r} is not a safe host name"
+    if candidate.allowed and not candidate.allowed.fullmatch(candidate.name):
+        return (
+            f"source {candidate.source}'s allowed_names does not allow "
+            f"the name {candidate.name!r}"
+        )
+    if owners[candidate.name] > 1:
+        return f"another instance has the name {candidate.name!r} too"
+    if candidate.name in reserved:
+        return (
+            f"source {reserved[candidate.name]} already has a host named "
+            f"{candidate.name!r}"
+        )
+    return None
+
+
+def skipped(candidate: Candidate, reason: str) -> str:
+    """Return the warning for a candidate left out, with the cure"""
+    instance_id = candidate.instance.instance_id
+    return (
+        f"skipping instance {instance_id} of source {candidate.source}: "
+        f"{reason}.\n"
+        "  To name it, add to the config:\n"
+        "    [[override]]\n"
+        f'    instance_id = "{instance_id}"\n'
+        '    host = "..."'
+    )
 
 
 def select_hosts(
@@ -43,48 +83,35 @@ def select_hosts(
     another's place, so all of them are left out.  So is an instance
     named as a host in reserved (by name, the source it belongs to): one
     written by an earlier refresh of a source not refreshed this time.
+
+    A candidate left out is tried again under its fallback name, if its
+    source has one, and that name is checked in the same way.
     """
     reserved = reserved or {}
-    owners: dict[str, list[str]] = {}
+    selected: list[Candidate] = []
+    warnings: list[str] = []
+    retries: list[Candidate] = []
+    owners = Counter(candidate.name for candidate in candidates)
     for candidate in candidates:
-        owners.setdefault(candidate.name, []).append(
-            candidate.instance.instance_id
-        )
-    selected = []
-    warnings = []
-    for candidate in candidates:
-        instance_id = candidate.instance.instance_id
-        if not SAFE_NAME.fullmatch(candidate.name):
-            warnings.append(
-                f"skipping instance {instance_id}: its name "
-                f"{candidate.name!r} is not a safe host name"
-            )
-        elif candidate.allowed and not candidate.allowed.fullmatch(
-            candidate.name
-        ):
-            warnings.append(
-                f"skipping instance {instance_id}: source "
-                f"{candidate.source}'s allowed_names does not allow the "
-                f"name {candidate.name!r}"
-            )
-        elif len(owners[candidate.name]) > 1:
-            others = ", ".join(
-                owner
-                for owner in owners[candidate.name]
-                if owner != instance_id
-            )
-            warnings.append(
-                f"skipping instance {instance_id}: {others} has the name "
-                f"{candidate.name!r} too"
-            )
-        elif candidate.name in reserved:
-            warnings.append(
-                f"skipping instance {instance_id}: source "
-                f"{reserved[candidate.name]} already has a host named "
-                f"{candidate.name!r}"
+        reason = problem(candidate, owners, reserved)
+        if reason is None:
+            selected.append(candidate)
+        elif candidate.fallback:
+            retries.append(
+                candidate._replace(name=candidate.fallback, fallback=None)
             )
         else:
+            warnings.append(skipped(candidate, reason))
+
+    # Fallback names must not clash with each other, nor with the names
+    # already chosen.
+    owners = Counter(candidate.name for candidate in retries + selected)
+    for candidate in retries:
+        reason = problem(candidate, owners, reserved)
+        if reason is None:
             selected.append(candidate)
+        else:
+            warnings.append(skipped(candidate, reason))
     return selected, warnings
 
 
@@ -126,15 +153,31 @@ def name_candidates(
                 Candidate(override.host, instance, source.name, None, extra)
             )
             continue
-        uses_name = "name" in template_fields(source.host_template)
-        if uses_name and not instance.name:
-            continue
-        name = source.host_template.format(
-            name=instance.name or "",
-            instance_id=instance.instance_id,
-            source=source.name,
-        )
+        fields = {
+            "name": instance.name or "",
+            "instance_id": instance.instance_id,
+            "source": source.name,
+        }
+        fallback = None
+        if source.fallback_template:
+            fallback = source.fallback_template.format(**fields)
+        name = source.host_template.format(**fields)
+        if not instance.name and "name" in template_fields(
+            source.host_template
+        ):
+            # Without its Name tag the template makes no sense: use the
+            # fallback, if there is one.
+            if fallback is None:
+                continue
+            name, fallback = fallback, None
         candidates.append(
-            Candidate(name, instance, source.name, source.allowed_names, extra)
+            Candidate(
+                name,
+                instance,
+                source.name,
+                source.allowed_names,
+                extra,
+                fallback,
+            )
         )
     return candidates
