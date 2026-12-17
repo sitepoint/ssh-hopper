@@ -9,6 +9,10 @@ geti tools. Changes from those:
 
 ### Changed
 
+- `list` shows the instances of every configured source (or those `-S`
+  names), with the source each is in, through a pager on a terminal
+  (`$SSH_HOPPER_PAGER`, `$PAGER`, `less` or `more`; `--no-pager` to
+  skip it). Its `-r`, `-i` and `-p` options are gone.
 - `export-keys` writes the host keys a refresh found, as JSON or TOML,
   for users without console access; a source's `host_keys_url` (a
   file, `https://`, signed `http://` or `s3://`) reads them, checked
