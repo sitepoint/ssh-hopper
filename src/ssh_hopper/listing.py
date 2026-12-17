@@ -45,22 +45,6 @@ def natural_key(text: str) -> list[int | str]:
     ]
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add the list subcommand's arguments to parser"""
-    options.add_arguments(parser, "list")
-    parser.add_argument(
-        "-t",
-        "--all-states",
-        action="store_true",
-        help="include terminated instances",
-    )
-    parser.add_argument(
-        "--no-pager",
-        action="store_true",
-        help="print straight to the terminal, without a pager",
-    )
-
-
 def table(found: list[tuple[str, Instance]]) -> str:
     """Return the instances as a table, its columns aligned"""
     found = sorted(

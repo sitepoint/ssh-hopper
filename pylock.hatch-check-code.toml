@@ -3,6 +3,12 @@ created-by = "uv"
 requires-python = ">=3.13"
 
 [[packages]]
+name = "argcomplete"
+version = "3.9.1"
+sdist = { url = "https://files.pythonhosted.org/packages/5b/cb/cfe53c9a30fdd57bc0bf69b8b25cf3f7b136e871ea381282cf8a77c3da3d/argcomplete-3.9.1.tar.gz", upload-time = 2026-12-10T16:57:42Z, size = 84145, hashes = { sha256 = "d69812b827ca8e5fb8fdac2c2732660f23bc5aa79ff2311379ae4d0c547abbe0" } }
+wheels = [{ url = "https://files.pythonhosted.org/packages/2c/77/2beca712cbe28d13c3f5a67abcd83e0903727bdd45b2a3c9a2506bab8bd3/argcomplete-3.9.1-py3-none-any.whl", upload-time = 2026-12-10T16:57:41Z, size = 45777, hashes = { sha256 = "5bb5a4babbc5d57d2a5a935a3fd2f544f81085ef0102ef47be573f88b5ac2b21" } }]
+
+[[packages]]
 name = "astroid"
 version = "4.4.1"
 sdist = { url = "https://files.pythonhosted.org/packages/81/eb/733b277584a6b87059e42b97891eb34a5c347589cddd010636231ac6a5a4/astroid-4.4.1.tar.gz", upload-time = 2026-12-02T08:29:25Z, size = 492962, hashes = { sha256 = "952df3bf8027f232a88cbb723d76add49f3f1a6a6876052489154b835095c82b" } }

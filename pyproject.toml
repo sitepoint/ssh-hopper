@@ -11,6 +11,7 @@ requires-python = ">= 3.11"
 license = "GPL-3.0-or-later"
 license-files = ["COPYING"]
 dependencies = [
+  "argcomplete",
   "boto3",
 ]
 authors = [
@@ -28,7 +29,7 @@ classifiers = [
 ]
 
 [project.scripts]
-ssh-hopper = "ssh_hopper.cli:main"
+ssh-hopper = "ssh_hopper.entry:main"
 
 [tool.hatch.version]
 path = "src/ssh_hopper/__init__.py"

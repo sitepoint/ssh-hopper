@@ -3,7 +3,7 @@
 # This file is part of ssh-hopper, licensed under the GNU General Public
 # License, version 3 or (at your option) any later version.  See COPYING.
 
-"""Options every command shares: the config directory, and sources"""
+"""What every command does with -d and -S: read the config, choose sources"""
 
 import argparse
 import os
@@ -11,32 +11,6 @@ from pathlib import Path
 
 from ssh_hopper.config import Config, Source, default_directory, load
 from ssh_hopper.errors import HopperError
-
-
-def add_arguments(parser: argparse.ArgumentParser, verb: str) -> None:
-    """Add -d and -S to a command's parser"""
-    parser.add_argument(
-        "-d",
-        "--directory",
-        type=Path,
-        default=None,
-        help=(
-            "the config directory, holding config.toml "
-            "(default: ~/.config/ssh-hopper)"
-        ),
-    )
-    parser.add_argument(
-        "-S",
-        "--source",
-        action="append",
-        dest="sources",
-        metavar="NAME",
-        help=(
-            f"{verb} only this source; may be given more than once "
-            "(default: $SSH_HOPPER_SOURCE, a comma-separated list, or "
-            "else every source)"
-        ),
-    )
 
 
 def load_config(args: argparse.Namespace) -> Config:
