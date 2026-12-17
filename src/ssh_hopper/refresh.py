@@ -130,6 +130,7 @@ def parse_config(path: Path) -> CaseSensitiveConfigParser:
     """Parse the configuration file"""
     config = CaseSensitiveConfigParser()
     config.read(path)
+    config.check_values()
     return config
 
 

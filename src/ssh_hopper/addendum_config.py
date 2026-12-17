@@ -20,6 +20,7 @@ class AddendumConfig:
         config = CaseSensitiveConfigParser()
         pattern_addendum_map: dict[re.Pattern[str], SectionProxy] = {}
         config.read(path)
+        config.check_values()
         for section in config.sections():
             pattern_addendum_map.update({re.compile(section): config[section]})
         self.pattern_addendum_map = pattern_addendum_map

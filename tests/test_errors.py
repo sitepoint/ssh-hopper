@@ -101,3 +101,41 @@ def test_a_missing_config_file_is_named(
     assert capsys.readouterr().err == (
         f"ssh-hopper: cannot find {hopper.config}\n"
     )
+
+
+def test_a_config_value_spanning_lines_is_refused(
+    hopper: Hopper, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An INI value can continue onto an indented line
+
+    Written out, its second line would become a directive of its own.
+    """
+    hopper.config.write_text(
+        "[prod]\nUser: admin\n  ProxyCommand nc %h %p\n", encoding="utf-8"
+    )
+
+    with pytest.raises(SystemExit) as exit_:
+        hopper.run([WEB0])
+
+    assert exit_.value.code == 1
+    assert not hopper.ssh_config.exists()
+    assert capsys.readouterr().err == (
+        "ssh-hopper: the value of User in [prod] holds a line break or "
+        "other control character\n"
+    )
+
+
+def test_an_addendum_value_spanning_lines_is_refused(
+    hopper: Hopper, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The addendum is INI too, and written out the same way"""
+    hopper.addendum.write_text(
+        "[web0.*]\nForwardAgent: no\n  ProxyCommand nc %h %p\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as exit_:
+        hopper.run([WEB0])
+
+    assert exit_.value.code == 1
+    assert "ForwardAgent in [web0.*]" in capsys.readouterr().err
