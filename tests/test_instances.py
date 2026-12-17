@@ -5,7 +5,7 @@
 
 """Tests for the instances ssh-hopper finds through the EC2 API."""
 
-from conftest import UseEC2
+from conftest import Hopper, UseEC2
 from fakes import FakeEC2Client, make_instance
 
 from ssh_hopper import EC2Instance
@@ -56,3 +56,27 @@ def test_an_instance_without_private_dns_is_reached_by_its_ip(
     hosts = EC2Instance(profile="prod").get_name_ip_map()
 
     assert hosts["web0.example"]["Hostname"] == "10.0.1.99"
+
+
+def test_refresh_covers_running_and_stopped_instances_only(
+    hopper: Hopper,
+) -> None:
+    """A stopped instance can be started and reached; others can't"""
+    states = [
+        "pending",
+        "running",
+        "shutting-down",
+        "terminated",
+        "stopping",
+        "stopped",
+    ]
+    hopper.run(
+        [
+            make_instance(
+                f"i-0aaaaaaaaaaaaaa{n:02}", f"{state}.example", state=state
+            )
+            for n, state in enumerate(states)
+        ]
+    )
+
+    assert hopper.hosts() == ["running.example", "stopped.example"]

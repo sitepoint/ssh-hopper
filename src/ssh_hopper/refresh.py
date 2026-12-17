@@ -31,6 +31,10 @@ from ssh_hopper.host_keys import (
 )
 from ssh_hopper.host_map import CaseSensitiveConfigParser, HostMap
 
+# Instances in other states can't be connected to, and a stopped one can
+# at least be started.
+REFRESH_STATES = ("running", "stopped")
+
 CONFIG_FILES: dict[str, dict[str, Any]] = {
     "config": {
         "mode": "r",
@@ -157,7 +161,6 @@ def add_host_keys(
 
 def run(args: argparse.Namespace) -> None:
     """Write the SSH configuration and known hosts files"""
-    ignore_list = {"state": "terminated"}
 
     resolve_paths(args)
     config = parse_config(args.config)
@@ -178,7 +181,7 @@ def run(args: argparse.Namespace) -> None:
         if args.profile and args.profile != section:
             continue
         ec2_instances = EC2Instance(profile=section)
-        host_ip_map = ec2_instances.get_name_ip_map(ignore_list=ignore_list)
+        host_ip_map = ec2_instances.get_name_ip_map(states=REFRESH_STATES)
         add_host_keys(
             ec2_instances,
             host_ip_map,

@@ -11,7 +11,7 @@ import datetime
 import os
 import re
 import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -97,19 +97,19 @@ class EC2Instance:
     def get_instances(
         self,
         instance_ids: Collection[str] | None = None,
-        ignore_list: Mapping[str, str] | None = None,
+        states: Collection[str] | None = None,
     ) -> dict[str, InstanceDetails]:
-        """Return printable data for requested instances, by instance ID
+        """Return printable data for instances, by instance ID
 
-        Defaults to returning all instances if no filter specified.
+        Only the instances named in instance_ids, and only those in one of
+        the given states, when either is given.
         """
         results: dict[str, InstanceDetails] = {}
-        if ignore_list is None:
-            ignore_list = {}
         instances = [
             instance
             for instance in self._describe_instances()
-            if not instance_ids or instance["InstanceId"] in instance_ids
+            if (not instance_ids or instance["InstanceId"] in instance_ids)
+            and (not states or instance["State"]["Name"] in states)
         ]
         for instance in instances:
             result = {
@@ -126,12 +126,7 @@ class EC2Instance:
                 "public_ip": instance.get("PublicIpAddress", ""),
                 "private_ip": instance.get("PrivateIpAddress", ""),
             }
-            for key, value in list(ignore_list.items()):
-                if key in result and result[key].lower() == value.lower():
-                    break
-            else:
-                instance_id = instance["InstanceId"]
-                results[instance_id] = result
+            results[instance["InstanceId"]] = result
         return results
 
     def ec2_connect(
@@ -193,12 +188,12 @@ class EC2Instance:
     def get_name_ip_map(
         self,
         instance_ids: Collection[str] | None = None,
-        ignore_list: Mapping[str, str] | None = None,
+        states: Collection[str] | None = None,
     ) -> HostMap:
         """Return a dict of hosts with IP address mappings"""
         results: HostMap = {}
 
-        instances = self.get_instances(instance_ids, ignore_list)
+        instances = self.get_instances(instance_ids, states)
 
         for i_id, i_details in sorted(
             list(instances.items()),
