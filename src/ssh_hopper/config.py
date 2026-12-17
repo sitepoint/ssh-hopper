@@ -15,6 +15,7 @@ misspelt setting is noticed.
 
 import os
 import re
+import string
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -23,12 +24,24 @@ from typing import Any
 
 from ssh_hopper.errors import HopperError
 
+# What a host name may hold: no whitespace, no SSH pattern characters
+# (* ? ! ,), and no leading - that ssh could read as an option.
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
 # Source names become file names, so they are kept plain.
 SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 DEFAULT_STATES = ("running", "stopped")
 
+# By default a host name may not hold a dot, so that no Name tag can pose
+# as a real domain: an instance named github.com would otherwise take
+# over the user's git connections.
+DEFAULT_ALLOWED_NAMES = re.compile(r"[^.]+")
+
 PROVIDERS = ("ec2",)
+
+# What a host_template may use.
+TEMPLATE_FIELDS = ("name", "instance_id", "source")
 
 
 @dataclass(frozen=True)
@@ -42,6 +55,9 @@ class Source:
     regions: tuple[str, ...] = ()
     filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     states: tuple[str, ...] = DEFAULT_STATES
+    allowed_names: re.Pattern[str] = DEFAULT_ALLOWED_NAMES
+    host_template: str = "{name}"
+    fallback_template: str | None = None
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -54,6 +70,18 @@ class Match:
 
 
 @dataclass(frozen=True)
+class Override:
+    """The user's own choice for one instance, or one Name in a source"""
+
+    instance_id: str | None = None
+    source: str | None = None
+    name: str | None = None
+    host: str | None = None
+    skip: bool = False
+    ssh: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     """Everything read from the config files"""
 
@@ -61,6 +89,7 @@ class Config:
     ssh: Mapping[str, str] = field(default_factory=dict)
     sources: tuple[Source, ...] = ()
     matches: tuple[Match, ...] = ()
+    overrides: tuple[Override, ...] = ()
 
     @property
     def hosts_directory(self) -> Path:
@@ -77,6 +106,15 @@ def default_directory() -> Path:
     """Return ~/.config/ssh-hopper, or its place under $XDG_CONFIG_HOME"""
     base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
     return Path(base).expanduser() / "ssh-hopper"
+
+
+def template_fields(template: str) -> set[str]:
+    """Return the fields a template uses, such as {"name"}"""
+    return {
+        field_name
+        for _, field_name, _, _ in string.Formatter().parse(template)
+        if field_name is not None
+    }
 
 
 class Reader:
@@ -124,6 +162,31 @@ class Reader:
             return tuple(value)
         raise self.error(f"{key} must be a string or a list of strings")
 
+    def pattern(self, key: str, default: re.Pattern[str]) -> re.Pattern[str]:
+        """Return a regular expression setting"""
+        value = self.string(key)
+        if value is None:
+            return default
+        try:
+            return re.compile(value)
+        except re.error as error:
+            raise self.error(f"{key} {value!r}: {error}") from error
+
+    def template(self, key: str, default: str) -> str:
+        """Return a template for a host name, its fields checked"""
+        value = self.string(key, default) or default
+        try:
+            fields = template_fields(value)
+        except ValueError as error:
+            raise self.error(f"{key} {value!r}: {error}") from error
+        unknown = sorted(fields - set(TEMPLATE_FIELDS))
+        if unknown:
+            raise self.error(
+                f"{key} {value!r}: unknown field {{{unknown[0]}}}; it may "
+                f"use " + ", ".join(f"{{{f}}}" for f in TEMPLATE_FIELDS)
+            )
+        return value
+
     def ssh(self) -> dict[str, str]:
         """Return the [ssh] table: SSH directives and their values"""
         table = self.table.get("ssh", {})
@@ -163,6 +226,9 @@ def read_source(table: Any, where: str) -> Source:
         "regions",
         "filters",
         "states",
+        "allowed_names",
+        "host_template",
+        "fallback_template",
         "ssh",
     )
     name = reader.required("name")
@@ -188,6 +254,13 @@ def read_source(table: Any, where: str) -> Source:
             for key, value in filters.items()
         },
         states=reader.strings("states") or DEFAULT_STATES,
+        allowed_names=reader.pattern("allowed_names", DEFAULT_ALLOWED_NAMES),
+        host_template=reader.template("host_template", "{name}"),
+        fallback_template=(
+            reader.template("fallback_template", "")
+            if "fallback_template" in table
+            else None
+        ),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:
@@ -207,12 +280,42 @@ def read_match(table: Any, where: str) -> Match:
         raise HopperError(f"{where}: match must be a table")
     reader = Reader(table, where)
     reader.only("pattern", "ssh")
-    pattern = reader.required("pattern")
-    try:
-        compiled = re.compile(pattern)
-    except re.error as error:
-        raise reader.error(f"pattern {pattern!r}: {error}") from error
-    return Match(compiled, reader.ssh())
+    reader.required("pattern")
+    return Match(reader.pattern("pattern", re.compile("")), reader.ssh())
+
+
+def read_override(table: Any, where: str) -> Override:
+    """Return an [[override]] entry"""
+    if not isinstance(table, dict):
+        raise HopperError(f"{where}: override must be a table")
+    reader = Reader(table, where)
+    reader.only("instance_id", "source", "name", "host", "skip", "ssh")
+    skip = table.get("skip", False)
+    if not isinstance(skip, bool):
+        raise reader.error("skip must be true or false")
+    override = Override(
+        instance_id=reader.string("instance_id"),
+        source=reader.string("source"),
+        name=reader.string("name"),
+        host=reader.string("host"),
+        skip=skip,
+        ssh=reader.ssh(),
+    )
+    by_name = override.source is not None and override.name is not None
+    if (override.instance_id is None) == (not by_name):
+        raise reader.error("give either instance_id, or both source and name")
+    if override.instance_id is not None and (
+        override.source is not None or override.name is not None
+    ):
+        raise reader.error("give either instance_id, or both source and name")
+    if not (override.host or override.skip or override.ssh):
+        raise reader.error("give host, skip or ssh")
+    if override.host is not None and not SAFE_NAME.fullmatch(override.host):
+        raise reader.error(
+            f"host {override.host!r} must be letters, digits, dots, "
+            "hyphens and underscores"
+        )
+    return override
 
 
 def read_file(path: Path) -> dict[str, Any]:
@@ -244,10 +347,11 @@ def load(directory: Path) -> Config:
     ssh: dict[str, str] = {}
     sources: list[Source] = []
     matches: list[Match] = []
+    overrides: list[Override] = []
     for path in paths:
         document = read_file(path)
         reader = Reader(document, str(path))
-        reader.only("ssh", "source", "match")
+        reader.only("ssh", "source", "match", "override")
         ssh.update(reader.ssh())
         for number, table in enumerate(
             entries(document.get("source"), path, "source"), 1
@@ -257,13 +361,26 @@ def load(directory: Path) -> Config:
             entries(document.get("match"), path, "match"), 1
         ):
             matches.append(read_match(table, f"{path}: match {number}"))
+        for number, table in enumerate(
+            entries(document.get("override"), path, "override"), 1
+        ):
+            overrides.append(
+                read_override(table, f"{path}: override {number}")
+            )
     names = [source.name for source in sources]
     for name in names:
         if names.count(name) > 1:
             raise HopperError(f"more than one source is named {name!r}")
+    for override in overrides:
+        if override.source is not None and override.source not in names:
+            raise HopperError(
+                f"an override names source {override.source!r}, which is "
+                "not configured"
+            )
     return Config(
         directory=directory,
         ssh=ssh,
         sources=tuple(sources),
         matches=tuple(matches),
+        overrides=tuple(overrides),
     )

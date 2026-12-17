@@ -9,6 +9,13 @@ geti tools. Changes from those:
 
 ### Changed
 
+- Host names may not hold a dot unless a source's `allowed_names`
+  allows it, so a Name tag can't pose as a real domain.
+- `host_template` builds host names from `{name}`, `{instance_id}` and
+  `{source}`; `fallback_template` names instances whose own name is
+  refused, clashes or is missing.
+- `[[override]]`, by instance ID or by source and exact Name, names an
+  instance, leaves it out, or adds directives for it alone.
 - One `ssh-hopper` command, with `refresh` (spsc) and `list` (geti)
   subcommands.
 - A TOML configuration, `~/.config/ssh-hopper/config.toml` and

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from aws import FakeAWS
-from fakes import FakeEC2Client, host_block
+from fakes import PROD, FakeEC2Client, host_block
 
 from ssh_hopper import cli
 from ssh_hopper.ec2_instance import EC2Instance
@@ -120,5 +120,5 @@ def fixture_hop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hop:
 @pytest.fixture(name="prod")
 def fixture_prod(hop: Hop) -> Hop:
     """Return a runner whose config has one source, prod"""
-    hop.write('[[source]]\nname = "prod"\naws_profile = "prod"\n')
+    hop.write(PROD)
     return hop
