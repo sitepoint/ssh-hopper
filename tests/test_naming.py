@@ -42,3 +42,46 @@ def test_a_source_can_allow_names_of_its_own(prod: Hop) -> None:
     )
 
     assert prod.hosts("prod") == ["web0.corp.internal"]
+
+
+def test_a_template_builds_each_host_name(prod: Hop) -> None:
+    """{name}, {instance_id} and {source} are filled in"""
+    prod.write("""
+        [[source]]
+        name = "prod"
+        aws_profile = "prod"
+        host_template = "{name}-{source}"
+        """)
+
+    prod.run(WEB0)
+
+    assert prod.hosts("prod") == ["web0-prod"]
+
+
+def test_the_name_a_template_builds_is_checked(prod: Hop) -> None:
+    """allowed_names applies to the result, not to the Name tag"""
+    prod.write("""
+        [[source]]
+        name = "prod"
+        aws_profile = "prod"
+        host_template = "{name}.prod"
+        allowed_names = '[a-z0-9]+\\.prod'
+        """)
+
+    prod.run(WEB0, GITHUB)
+
+    assert prod.hosts("prod") == ["web0.prod"]
+
+
+def test_a_template_with_an_unknown_field_is_an_error(
+    prod: Hop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Caught when the config is read, not when it is first used"""
+    prod.write(
+        '[[source]]\nname = "prod"\naws_profile = "prod"\n'
+        'host_template = "{nmae}"\n'
+    )
+
+    assert prod.run(WEB0) == 1
+
+    assert "host_template" in capsys.readouterr().err

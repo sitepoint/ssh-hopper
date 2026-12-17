@@ -16,6 +16,7 @@ import re
 from collections.abc import Mapping
 from typing import NamedTuple
 
+from ssh_hopper.config import Source, template_fields
 from ssh_hopper.providers import Instance
 
 # What a host name may hold: no whitespace, no SSH pattern characters
@@ -86,3 +87,29 @@ def select_hosts(
         else:
             selected.append(candidate)
     return selected, warnings
+
+
+def name_candidates(
+    source: Source, instances: list[Instance]
+) -> list[Candidate]:
+    """Name each of a source's instances, by its host_template
+
+    An instance without a Name tag, or without an address to connect
+    to, gets no host.
+    """
+    candidates = []
+    for instance in instances:
+        if not instance.address:
+            continue
+        uses_name = "name" in template_fields(source.host_template)
+        if uses_name and not instance.name:
+            continue
+        name = source.host_template.format(
+            name=instance.name or "",
+            instance_id=instance.instance_id,
+            source=source.name,
+        )
+        candidates.append(
+            Candidate(name, instance, source.name, source.allowed_names)
+        )
+    return candidates

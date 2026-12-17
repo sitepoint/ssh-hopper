@@ -31,7 +31,7 @@ from ssh_hopper.host_keys import (
     read_known_hosts,
     write_known_hosts,
 )
-from ssh_hopper.host_names import Candidate, select_hosts
+from ssh_hopper.host_names import Candidate, name_candidates, select_hosts
 from ssh_hopper.providers import Provider, SkipSource, for_source
 
 HOST_LINE = re.compile(r"Host (\S+)$")
@@ -128,16 +128,7 @@ def gather(sources: list[Source]) -> list[Refresh]:
             Refresh(
                 source,
                 provider,
-                [
-                    Candidate(
-                        instance.name,
-                        instance,
-                        source.name,
-                        source.allowed_names,
-                    )
-                    for instance in instances
-                    if instance.name and instance.address
-                ],
+                name_candidates(source, instances),
             )
         )
     return refreshes

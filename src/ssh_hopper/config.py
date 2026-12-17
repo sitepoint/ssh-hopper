@@ -15,6 +15,7 @@ misspelt setting is noticed.
 
 import os
 import re
+import string
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -35,6 +36,9 @@ DEFAULT_ALLOWED_NAMES = re.compile(r"[^.]+")
 
 PROVIDERS = ("ec2",)
 
+# What a host_template may use.
+TEMPLATE_FIELDS = ("name", "instance_id", "source")
+
 
 @dataclass(frozen=True)
 class Source:
@@ -48,6 +52,7 @@ class Source:
     filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     states: tuple[str, ...] = DEFAULT_STATES
     allowed_names: re.Pattern[str] = DEFAULT_ALLOWED_NAMES
+    host_template: str = "{name}"
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -83,6 +88,15 @@ def default_directory() -> Path:
     """Return ~/.config/ssh-hopper, or its place under $XDG_CONFIG_HOME"""
     base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
     return Path(base).expanduser() / "ssh-hopper"
+
+
+def template_fields(template: str) -> set[str]:
+    """Return the fields a template uses, such as {"name"}"""
+    return {
+        field_name
+        for _, field_name, _, _ in string.Formatter().parse(template)
+        if field_name is not None
+    }
 
 
 class Reader:
@@ -140,6 +154,21 @@ class Reader:
         except re.error as error:
             raise self.error(f"{key} {value!r}: {error}") from error
 
+    def template(self, key: str, default: str) -> str:
+        """Return a template for a host name, its fields checked"""
+        value = self.string(key, default) or default
+        try:
+            fields = template_fields(value)
+        except ValueError as error:
+            raise self.error(f"{key} {value!r}: {error}") from error
+        unknown = sorted(fields - set(TEMPLATE_FIELDS))
+        if unknown:
+            raise self.error(
+                f"{key} {value!r}: unknown field {{{unknown[0]}}}; it may "
+                f"use " + ", ".join(f"{{{f}}}" for f in TEMPLATE_FIELDS)
+            )
+        return value
+
     def ssh(self) -> dict[str, str]:
         """Return the [ssh] table: SSH directives and their values"""
         table = self.table.get("ssh", {})
@@ -180,6 +209,7 @@ def read_source(table: Any, where: str) -> Source:
         "filters",
         "states",
         "allowed_names",
+        "host_template",
         "ssh",
     )
     name = reader.required("name")
@@ -206,6 +236,7 @@ def read_source(table: Any, where: str) -> Source:
         },
         states=reader.strings("states") or DEFAULT_STATES,
         allowed_names=reader.pattern("allowed_names", DEFAULT_ALLOWED_NAMES),
+        host_template=reader.template("host_template", "{name}"),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:
