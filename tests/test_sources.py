@@ -20,6 +20,7 @@ def test_a_source_writes_its_hosts_with_its_settings(hop: Hop) -> None:
         [[source]]
         name = "prod"
         aws_profile = "prod"
+        allowed_names = '.+'
 
         [source.ssh]
         ProxyJump = "192.0.2.10"
@@ -102,10 +103,12 @@ def test_a_source_for_another_account_is_skipped_and_kept(
         [[source]]
         name = "prod"
         aws_account_id = "111111111111"
+        allowed_names = '.+'
 
         [[source]]
         name = "staging"
         aws_account_id = "222222222222"
+        allowed_names = '.+'
         """)
     hop.refresh()
     account.account_id = "222222222222"

@@ -28,6 +28,11 @@ SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 DEFAULT_STATES = ("running", "stopped")
 
+# By default a host name may not hold a dot, so that no Name tag can pose
+# as a real domain: an instance named github.com would otherwise take
+# over the user's git connections.
+DEFAULT_ALLOWED_NAMES = re.compile(r"[^.]+")
+
 PROVIDERS = ("ec2",)
 
 
@@ -42,6 +47,7 @@ class Source:
     regions: tuple[str, ...] = ()
     filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     states: tuple[str, ...] = DEFAULT_STATES
+    allowed_names: re.Pattern[str] = DEFAULT_ALLOWED_NAMES
     ssh: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -124,6 +130,16 @@ class Reader:
             return tuple(value)
         raise self.error(f"{key} must be a string or a list of strings")
 
+    def pattern(self, key: str, default: re.Pattern[str]) -> re.Pattern[str]:
+        """Return a regular expression setting"""
+        value = self.string(key)
+        if value is None:
+            return default
+        try:
+            return re.compile(value)
+        except re.error as error:
+            raise self.error(f"{key} {value!r}: {error}") from error
+
     def ssh(self) -> dict[str, str]:
         """Return the [ssh] table: SSH directives and their values"""
         table = self.table.get("ssh", {})
@@ -163,6 +179,7 @@ def read_source(table: Any, where: str) -> Source:
         "regions",
         "filters",
         "states",
+        "allowed_names",
         "ssh",
     )
     name = reader.required("name")
@@ -188,6 +205,7 @@ def read_source(table: Any, where: str) -> Source:
             for key, value in filters.items()
         },
         states=reader.strings("states") or DEFAULT_STATES,
+        allowed_names=reader.pattern("allowed_names", DEFAULT_ALLOWED_NAMES),
         ssh=reader.ssh(),
     )
     if source.aws_profile is None and source.aws_account_id is None:
@@ -207,12 +225,8 @@ def read_match(table: Any, where: str) -> Match:
         raise HopperError(f"{where}: match must be a table")
     reader = Reader(table, where)
     reader.only("pattern", "ssh")
-    pattern = reader.required("pattern")
-    try:
-        compiled = re.compile(pattern)
-    except re.error as error:
-        raise reader.error(f"pattern {pattern!r}: {error}") from error
-    return Match(compiled, reader.ssh())
+    reader.required("pattern")
+    return Match(reader.pattern("pattern", re.compile("")), reader.ssh())
 
 
 def read_file(path: Path) -> dict[str, Any]:

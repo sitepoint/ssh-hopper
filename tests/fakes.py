@@ -143,9 +143,11 @@ PROD = """
     [[source]]
     name = "prod"
     aws_profile = "prod"
+    allowed_names = '.+'
     """
 STAGING = """
     [[source]]
     name = "staging"
     aws_profile = "staging"
+    allowed_names = '.+'
     """

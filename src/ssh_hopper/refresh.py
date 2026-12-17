@@ -129,7 +129,12 @@ def gather(sources: list[Source]) -> list[Refresh]:
                 source,
                 provider,
                 [
-                    Candidate(instance.name, instance, source.name)
+                    Candidate(
+                        instance.name,
+                        instance,
+                        source.name,
+                        source.allowed_names,
+                    )
                     for instance in instances
                     if instance.name and instance.address
                 ],

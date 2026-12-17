@@ -29,6 +29,8 @@ class Candidate(NamedTuple):
     name: str
     instance: Instance
     source: str
+    # The names its source allows; None when the user chose the name.
+    allowed: re.Pattern[str] | None = None
 
 
 def select_hosts(
@@ -56,6 +58,14 @@ def select_hosts(
             warnings.append(
                 f"skipping instance {instance_id}: its name "
                 f"{candidate.name!r} is not a safe host name"
+            )
+        elif candidate.allowed and not candidate.allowed.fullmatch(
+            candidate.name
+        ):
+            warnings.append(
+                f"skipping instance {instance_id}: source "
+                f"{candidate.source}'s allowed_names does not allow the "
+                f"name {candidate.name!r}"
             )
         elif len(owners[candidate.name]) > 1:
             others = ", ".join(
