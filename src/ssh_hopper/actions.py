@@ -5,21 +5,9 @@
 
 """Building SSH client configuration, and writing it out"""
 
-from collections.abc import Mapping
 from os import PathLike
 
 from ssh_hopper.host_map import HostMap
-
-
-def generate_host_ssh_configs(
-    config: Mapping[str, str], host_ip_map: HostMap
-) -> HostMap:
-    """Generate host-specific SSH configurations"""
-    results: HostMap = {}
-    for host_name_tag, host_settings in host_ip_map.items():
-        host_settings.update(config)
-        results.update({host_name_tag: host_settings})
-    return results
 
 
 def write_ssh_config(
