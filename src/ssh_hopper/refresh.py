@@ -157,7 +157,11 @@ def host_keys_for(
     for candidate in selected:
         instance_id = candidate.instance.instance_id
         found = known.get(instance_id)
-        if not found and console_readable:
+        if (
+            not found
+            and console_readable
+            and refresh.source.host_keys != "off"
+        ):
             try:
                 found = parse_console_host_keys(
                     refresh.provider.console_output(candidate.instance)
@@ -189,6 +193,8 @@ def host_entry(
     }
     if known_hosts is not None:
         directives["GlobalKnownHostsFile"] = str(known_hosts)
+    if source.host_keys == "console-strict":
+        directives["StrictHostKeyChecking"] = "yes"
     directives.update(config.ssh)
     directives.update(source.ssh)
     for match in config.matches:
