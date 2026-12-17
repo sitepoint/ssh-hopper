@@ -1,0 +1,93 @@
+# Copyright 2022-2026 SitePoint Pty Ltd.
+#
+# This file is part of ssh-hopper, licensed under the GNU General Public
+# License, version 3 or (at your option) any later version.  See COPYING.
+#
+# Publishes one account's host keys to S3 every ten minutes.  See
+# README.md beside this file for how to build the code and deploy it.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ssh-hopper host key publisher
+
+Parameters:
+  Bucket:
+    Type: String
+    Description: The bucket to publish to, which must already exist
+  Key:
+    Type: String
+    Default: keys.json
+    Description: The object to publish as
+  Regions:
+    Type: String
+    Default: ""
+    Description: Comma-separated regions; empty for the stack's own
+  CodeBucket:
+    Type: String
+    Description: The bucket holding the function's zip file
+  CodeKey:
+    Type: String
+    Description: The zip file's key in CodeBucket
+  Schedule:
+    Type: String
+    Default: rate(10 minutes)
+
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: publish-host-keys
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+              - Effect: Allow
+                Action: ec2:GetConsoleOutput
+                Resource: !Sub arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${Bucket}/${Key}
+                  - !Sub arn:${AWS::Partition}:s3:::${Bucket}/${Key}.state
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: handler.handler
+      Role: !GetAtt Role.Arn
+      Timeout: 300
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Environment:
+        Variables:
+          SSH_HOPPER_BUCKET: !Ref Bucket
+          SSH_HOPPER_KEY: !Ref Key
+          SSH_HOPPER_REGIONS: !Ref Regions
+
+  Rule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: !Ref Schedule
+      Targets:
+        - Arn: !GetAtt Function.Arn
+          Id: publish
+
+  Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Rule.Arn

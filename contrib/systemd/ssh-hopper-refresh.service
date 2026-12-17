@@ -1,0 +1,9 @@
+# A user service that refreshes ssh-hopper's SSH configuration.
+# Install it, and the timer beside it, in ~/.config/systemd/user/, then:
+#   systemctl --user enable --now ssh-hopper-refresh.timer
+[Unit]
+Description=Refresh the SSH configuration ssh-hopper writes
+
+[Service]
+Type=oneshot
+ExecStart=ssh-hopper refresh

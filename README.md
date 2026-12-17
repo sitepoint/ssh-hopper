@@ -157,6 +157,10 @@ How it works:
 - [Security](docs/security.md): who can affect your SSH configuration,
   and how far
 
+Extras: [contrib/](contrib/), with an AWS Lambda publisher
+([contrib/aws-lambda](contrib/aws-lambda/README.md)) and a systemd user
+timer that refreshes hourly ([contrib/systemd](contrib/systemd/)).
+
 Working on it: [CONTRIBUTING.md](CONTRIBUTING.md), and
 [SECURITY.md](SECURITY.md) to report a vulnerability.
 

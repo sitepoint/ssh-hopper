@@ -24,13 +24,9 @@ ACCOUNT = "123456789012"
 
 
 @pytest.fixture(name="moto_aws", autouse=True)
-def fixture_moto_aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def fixture_moto_aws(moto_environment: None) -> Iterator[None]:
     """Start moto, with credentials of its own in the environment"""
-    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    del moto_environment
     with mock_aws():
         yield
 

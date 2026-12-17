@@ -40,6 +40,7 @@ packages = ["src/ssh_hopper"]
 only-include = [
   "/CHANGELOG.md",
   "/COPYING",
+  "/contrib",
   "/CONTRIBUTING.md",
   "/README.md",
   "/SECURITY.md",
@@ -98,8 +99,8 @@ dependencies = [
 
 [tool.hatch.envs.hatch-check-code.scripts]
 lint-check = [
-  "flake8 {args:src tests}",
-  "pylint {args:src tests}",
+  "flake8 {args:src tests contrib}",
+  "pylint {args:src tests contrib}",
 ]
 # Neither tool fixes anything, so --fix still just reports.
 lint-fix = "lint-check {args}"
@@ -114,12 +115,12 @@ dependencies = [
 
 [tool.hatch.envs.hatch-check-fmt.scripts]
 format-check = [
-  "isort --check-only {args:src tests}",
-  "black --check {args:src tests}",
+  "isort --check-only {args:src tests contrib}",
+  "black --check {args:src tests contrib}",
 ]
 format-fix = [
-  "isort {args:src tests}",
-  "black {args:src tests}",
+  "isort {args:src tests contrib}",
+  "black {args:src tests contrib}",
 ]
 
 [tool.hatch.envs.hatch-check-types]
@@ -135,7 +136,7 @@ dependencies = [
 ]
 
 [tool.hatch.envs.hatch-check-types.scripts]
-check = "mypy {args:src tests}"
+check = "mypy {args:src tests contrib}"
 check-summarize = "python -c \"raise SystemExit('hatch check types --summarize needs Pyrefly; this project type-checks with mypy')\""
 coverage = "python -c \"raise SystemExit('hatch check types --cover needs Pyrefly; this project type-checks with mypy')\""
 

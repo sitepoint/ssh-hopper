@@ -23,6 +23,7 @@
       root = ./.;
       fileset = nixpkgs.lib.fileset.unions [
         ./COPYING
+        ./contrib
         ./pyproject.toml
         ./README.md
         ./src
