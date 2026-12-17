@@ -105,3 +105,13 @@ def fixture_prod(hop: Hop) -> Hop:
     """Return a runner whose config has one source, prod"""
     hop.write(PROD)
     return hop
+
+
+@pytest.fixture(name="moto_environment")
+def fixture_moto_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Credentials and a region for moto, and none of the user's own"""
+    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")

@@ -9,6 +9,9 @@ geti tools. Changes from those:
 
 ### Changed
 
+- `contrib/` holds an AWS Lambda function and CloudFormation template
+  that publish an account's host keys to S3 on a schedule, and a
+  systemd user timer that refreshes hourly.
 - `list` shows the instances of every configured source (or those `-S`
   names), with the source each is in, through a pager on a terminal
   (`$SSH_HOPPER_PAGER`, `$PAGER`, `less` or `more`; `--no-pager` to

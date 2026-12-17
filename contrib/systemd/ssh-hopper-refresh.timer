@@ -1,0 +1,11 @@
+# Refreshes hourly, and soon after logging in.
+[Unit]
+Description=Refresh the SSH configuration ssh-hopper writes, hourly
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
