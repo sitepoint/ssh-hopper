@@ -10,6 +10,7 @@ import http.server
 import json
 import shutil
 import subprocess
+import tempfile
 import threading
 import tomllib
 from collections.abc import Iterator
@@ -258,18 +259,41 @@ def test_a_file_signed_by_anyone_else_is_refused(
 
 
 needs_gnupg = pytest.mark.skipif(
-    shutil.which("gpg") is None or shutil.which("gpgv") is None,
+    any(shutil.which(tool) is None for tool in ("gpg", "gpgv", "gpgconf")),
     reason="needs GnuPG",
 )
 
 
+@pytest.fixture(name="gnupg_homes")
+def fixture_gnupg_homes() -> Iterator[Path]:
+    """A short directory for GnuPG homes, their agents stopped afterwards
+
+    gpg-agent puts its socket in the home, unless the system offers
+    /run/user, and macOS caps socket paths at 104 bytes: too few for a
+    home under pytest's temporary directory there.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="gpg-", dir="/tmp"))
+    try:
+        yield directory
+    finally:
+        for home in directory.iterdir():
+            subprocess.run(
+                ["gpgconf", "--homedir", str(home), "--kill", "all"],
+                check=False,
+                capture_output=True,
+            )
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def gpg(home: Path, *args: str) -> None:
-    """Run gpg with a home of its own"""
-    subprocess.run(
+    """Run gpg with a home of its own, showing what it said if it fails"""
+    result = subprocess.run(
         ["gpg", "--batch", "--quiet", "--homedir", str(home), *args],
-        check=True,
+        check=False,
         capture_output=True,
+        text=True,
     )
+    assert result.returncode == 0, result.stderr
 
 
 def openpgp_key(directory: Path, name: str) -> Path:
@@ -291,10 +315,10 @@ def openpgp_key(directory: Path, name: str) -> Path:
 
 @needs_gnupg
 def test_keys_signed_with_openpgp_are_trusted(
-    user: Hop, tmp_path: Path
+    user: Hop, tmp_path: Path, gnupg_homes: Path
 ) -> None:
     """For admins who already sign with GnuPG, by hand"""
-    home = openpgp_key(tmp_path, "publisher")
+    home = openpgp_key(gnupg_homes, "publisher")
     published = publish(
         tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
     )
@@ -322,11 +346,11 @@ def test_keys_signed_with_openpgp_are_trusted(
 
 @needs_gnupg
 def test_an_openpgp_signature_by_anyone_else_is_refused(
-    user: Hop, tmp_path: Path
+    user: Hop, tmp_path: Path, gnupg_homes: Path
 ) -> None:
     """Only the keyring the source names can vouch for the file"""
-    trusted = openpgp_key(tmp_path, "publisher")
-    stranger = openpgp_key(tmp_path, "stranger")
+    trusted = openpgp_key(gnupg_homes, "publisher")
+    stranger = openpgp_key(gnupg_homes, "stranger")
     published = publish(
         tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
     )
