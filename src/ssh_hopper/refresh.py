@@ -121,7 +121,9 @@ class KeyFinder:
         self.published: dict[str, list[str]] = {}
         if refresh.source.published is not None:
             try:
-                self.published = fetch(refresh.source.published).hosts
+                self.published = fetch(
+                    refresh.source.published, refresh.provider.read_object
+                ).hosts
             except HopperError as error:
                 warn(
                     f"ignoring source {refresh.source.name}'s published "

@@ -16,6 +16,8 @@ import json
 import subprocess
 import tempfile
 import tomllib
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,8 +25,16 @@ from typing import Any
 from ssh_hopper.config import PublishedKeys
 from ssh_hopper.errors import HopperError
 
+# Reads a file from a provider's own storage, by URL.
+ObjectReader = Callable[[str], bytes]
+
 # The version of the published format, which readers check.
 FORMAT_VERSION = 1
+
+# Limits on fetching a published file: how long to wait, in seconds, and
+# how large it may be, in bytes.
+TIMEOUT = 10
+MAX_SIZE = 1024 * 1024
 
 # What an SSH signature is made for, so that a signature made for
 # anything else can't be passed off as one over published keys.
@@ -39,8 +49,36 @@ class Published:
     hosts: dict[str, list[str]]
 
 
-def read_url(url: str) -> bytes:
-    """Return the contents of a published file"""
+def read_web(url: str) -> bytes:
+    """Return a file served over HTTP or HTTPS, within limits"""
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+            # Redirected, it must have gone to https://, which can't be
+            # changed on the way.  It is refused before it is read.
+            final = response.geturl()
+            if final != url and not final.startswith("https://"):
+                raise HopperError(
+                    f"{url} redirects to {final}, which is not https"
+                )
+            data: bytes = response.read(MAX_SIZE + 1)
+    except (OSError, ValueError) as error:
+        raise HopperError(f"cannot fetch {url}: {error}") from error
+    if len(data) > MAX_SIZE:
+        raise HopperError(f"{url} is larger than {MAX_SIZE} bytes")
+    return data
+
+
+def read_url(url: str, read_object: ObjectReader | None = None) -> bytes:
+    """Return the contents of a published file
+
+    An s3:// URL is read by the source's provider, with its credentials.
+    """
+    if url.startswith("s3://"):
+        if read_object is None:
+            raise HopperError(f"cannot read {url} without an AWS source")
+        return read_object(url)
+    if url.startswith(("https://", "http://")):
+        return read_web(url)
     path = Path(url.removeprefix("file://")).expanduser()
     try:
         return path.read_bytes()
@@ -154,12 +192,16 @@ def verify_openpgp(data: bytes, signature: Path, signers: Path) -> None:
         )
 
 
-def verify(settings: PublishedKeys, data: bytes) -> None:
+def verify(
+    settings: PublishedKeys,
+    data: bytes,
+    read_object: ObjectReader | None = None,
+) -> None:
     """Check a published file's signature, if it should have one"""
     if settings.signature is None or settings.signers is None:
         return
     suffix = ".sig" if settings.signature == "ssh" else ".asc"
-    signature_data = read_url(settings.url + suffix)
+    signature_data = read_url(settings.url + suffix, read_object)
     with tempfile.TemporaryDirectory() as directory:
         signature = Path(directory) / f"signature{suffix}"
         signature.write_bytes(signature_data)
@@ -169,8 +211,10 @@ def verify(settings: PublishedKeys, data: bytes) -> None:
             verify_openpgp(data, signature, settings.signers)
 
 
-def fetch(settings: PublishedKeys) -> Published:
+def fetch(
+    settings: PublishedKeys, read_object: ObjectReader | None = None
+) -> Published:
     """Fetch, check and return a published file"""
-    data = read_url(settings.url)
-    verify(settings, data)
+    data = read_url(settings.url, read_object)
+    verify(settings, data, read_object)
     return parse(data, settings.url)

@@ -5,11 +5,15 @@
 
 """Tests for host keys published by someone with console access."""
 
+import http.server
 import json
 import shutil
 import subprocess
+import threading
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import Hop
@@ -343,3 +347,134 @@ def test_an_openpgp_signature_by_anyone_else_is_refused(
     assert user.refresh() == 0
 
     assert not user.known_host_lines("prod")
+
+
+class Server:
+    """A local HTTP server, serving files from a directory"""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.redirects: dict[str, str] = {}
+        redirects = self.redirects
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            """Serves the directory, redirecting some paths elsewhere"""
+
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, directory=str(directory), **kwargs)
+
+            def do_GET(self) -> None:
+                if self.path in redirects:
+                    self.send_response(302)
+                    self.send_header("Location", redirects[self.path])
+                    self.end_headers()
+                    return
+                super().do_GET()
+
+            def log_message(self, *args: Any) -> None:
+                """Keep the test output quiet"""
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def url(self, path: str) -> str:
+        """Return the URL of a path on the server"""
+        return f"http://127.0.0.1:{self.httpd.server_port}/{path}"
+
+
+@pytest.fixture(name="server")
+def fixture_server(tmp_path: Path) -> Iterator[Server]:
+    """Serve a directory of the test's own over HTTP"""
+    directory = tmp_path / "www"
+    directory.mkdir()
+    server = Server(directory)
+    yield server
+    server.httpd.shutdown()
+
+
+@needs_ssh_keygen
+def test_signed_keys_can_be_fetched_over_http(
+    user: Hop, tmp_path: Path, server: Server
+) -> None:
+    """Plain HTTP is safe enough when the signature is checked"""
+    key = ssh_key(tmp_path, "publisher")
+    published = publish(
+        server.directory / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    ssh_sign(key, published)
+    user.write(
+        signed_source(Path("unused"), allowed_signers(tmp_path, key)).replace(
+            "'unused'", f"'{server.url('keys.json')}'"
+        )
+    )
+
+    assert user.refresh() == 0
+
+    assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+
+
+@needs_ssh_keygen
+def test_a_redirect_to_plain_http_is_not_followed(
+    user: Hop,
+    tmp_path: Path,
+    server: Server,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only to https://, which can't then be changed on the way"""
+    key = ssh_key(tmp_path, "publisher")
+    published = publish(
+        server.directory / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    ssh_sign(key, published)
+    server.redirects["/moved.json"] = server.url("keys.json")
+    server.redirects["/moved.json.sig"] = server.url("keys.json.sig")
+    user.write(
+        signed_source(Path("unused"), allowed_signers(tmp_path, key)).replace(
+            "'unused'", f"'{server.url('moved.json')}'"
+        )
+    )
+
+    assert user.refresh() == 0
+
+    assert not user.known_host_lines("prod")
+    assert "which is not https" in capsys.readouterr().err
+
+
+@needs_ssh_keygen
+def test_a_file_too_large_is_not_fetched(
+    user: Hop,
+    tmp_path: Path,
+    server: Server,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A published file of keys is small; a huge one is a mistake"""
+    key = ssh_key(tmp_path, "publisher")
+    published = server.directory / "keys.json"
+    published.write_bytes(b" " * (1024 * 1024 + 1))
+    ssh_sign(key, published)
+    user.write(
+        signed_source(Path("unused"), allowed_signers(tmp_path, key)).replace(
+            "'unused'", f"'{server.url('keys.json')}'"
+        )
+    )
+
+    assert user.refresh() == 0
+
+    assert "is larger than" in capsys.readouterr().err
+
+
+def test_keys_can_be_fetched_from_s3(user: Hop) -> None:
+    """With the source's own credentials, so IAM decides who may read"""
+    account = user.aws.profiles["prod"]
+    account.objects[("keys-bucket", "ssh/keys.json")] = json.dumps(
+        {
+            "version": 1,
+            "generated": "2026-12-17T02:00:00Z",
+            "hosts": {"i-0aaaaaaaaaaaaaaa1": [ED25519]},
+        }
+    ).encode("utf-8")
+    user.write(PROD + "host_keys_url = 's3://keys-bucket/ssh/keys.json'\n")
+
+    assert user.refresh() == 0
+
+    assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
