@@ -13,6 +13,8 @@ against a signature.
 """
 
 import json
+import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +25,10 @@ from ssh_hopper.errors import HopperError
 
 # The version of the published format, which readers check.
 FORMAT_VERSION = 1
+
+# What an SSH signature is made for, so that a signature made for
+# anything else can't be passed off as one over published keys.
+NAMESPACE = "ssh-hopper-host-keys"
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,101 @@ def parse(data: bytes, url: str) -> Published:
     return Published(generated, hosts)
 
 
+def run_tool(command: list[str], data: bytes | None = None) -> bytes:
+    """Run a signature tool, and return what it printed"""
+    try:
+        result = subprocess.run(
+            command, input=data, capture_output=True, check=False
+        )
+    except FileNotFoundError as error:
+        raise HopperError(
+            f"checking the signature needs {command[0]}, which is not "
+            "installed"
+        ) from error
+    if result.returncode != 0:
+        raise HopperError(
+            "its signature is not valid, or not an allowed signer's"
+        )
+    return result.stdout
+
+
+def verify_ssh(data: bytes, signature: Path, signers: Path) -> None:
+    """Check an SSH signature, by any of the allowed signers"""
+    principals = (
+        run_tool(
+            [
+                "ssh-keygen",
+                "-Y",
+                "find-principals",
+                "-s",
+                str(signature),
+                "-f",
+                str(signers),
+            ]
+        )
+        .decode("utf-8")
+        .split()
+    )
+    for principal in principals:
+        run_tool(
+            [
+                "ssh-keygen",
+                "-Y",
+                "verify",
+                "-f",
+                str(signers),
+                "-I",
+                principal,
+                "-n",
+                NAMESPACE,
+                "-s",
+                str(signature),
+            ],
+            data,
+        )
+        return
+    raise HopperError("its signature is not an allowed signer's")
+
+
+def verify_openpgp(data: bytes, signature: Path, signers: Path) -> None:
+    """Check an OpenPGP signature against the signers' keyring only
+
+    gpgv is given its own empty home, so no key the user happens to
+    trust elsewhere can vouch for the file.
+    """
+    with tempfile.TemporaryDirectory() as home:
+        document = Path(home) / "document"
+        document.write_bytes(data)
+        run_tool(
+            [
+                "gpgv",
+                "--homedir",
+                home,
+                "--keyring",
+                str(signers.resolve()),
+                str(signature),
+                str(document),
+            ]
+        )
+
+
+def verify(settings: PublishedKeys, data: bytes) -> None:
+    """Check a published file's signature, if it should have one"""
+    if settings.signature is None or settings.signers is None:
+        return
+    suffix = ".sig" if settings.signature == "ssh" else ".asc"
+    signature_data = read_url(settings.url + suffix)
+    with tempfile.TemporaryDirectory() as directory:
+        signature = Path(directory) / f"signature{suffix}"
+        signature.write_bytes(signature_data)
+        if settings.signature == "ssh":
+            verify_ssh(data, signature, settings.signers)
+        else:
+            verify_openpgp(data, signature, settings.signers)
+
+
 def fetch(settings: PublishedKeys) -> Published:
     """Fetch, check and return a published file"""
-    return parse(read_url(settings.url), settings.url)
+    data = read_url(settings.url)
+    verify(settings, data)
+    return parse(data, settings.url)

@@ -25,6 +25,7 @@ import botocore.exceptions
 
 from ssh_hopper import clock, options
 from ssh_hopper.config import Config, Override, Source
+from ssh_hopper.errors import HopperError
 from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
@@ -119,7 +120,13 @@ class KeyFinder:
         self.console_readable = refresh.source.host_keys != "off"
         self.published: dict[str, list[str]] = {}
         if refresh.source.published is not None:
-            self.published = fetch(refresh.source.published).hosts
+            try:
+                self.published = fetch(refresh.source.published).hosts
+            except HopperError as error:
+                warn(
+                    f"ignoring source {refresh.source.name}'s published "
+                    f"keys: {error}"
+                )
 
     def find(self, instance: Instance) -> None:
         """Find one instance's keys, from before or from its console"""

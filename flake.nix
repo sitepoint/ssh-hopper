@@ -38,8 +38,10 @@
       # pyproject.toml's dependencies, from nixpkgs, so they move with
       # flake.lock like everything else.
       dependencies = [ pkgs.python3.pkgs.boto3 ];
-      # The whole test suite runs as part of the build.
-      nativeCheckInputs = with pkgs.python3.pkgs; [ moto pytestCheckHook ];
+      # The whole test suite runs as part of the build, the signature
+      # tests included.
+      nativeCheckInputs = (with pkgs.python3.pkgs; [ moto pytestCheckHook ])
+        ++ [ pkgs.gnupg pkgs.openssh ];
       pythonImportsCheck = [ "ssh_hopper" ];
       meta = {
         description = "SSH client configuration, with trusted host keys, for EC2 instances";

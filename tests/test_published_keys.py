@@ -6,6 +6,8 @@
 """Tests for host keys published by someone with console access."""
 
 import json
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -124,3 +126,220 @@ def test_keys_that_disagree_with_the_console_s_are_not_trusted(
 
     assert not prod.known_host_lines("prod")
     assert "disagree" in capsys.readouterr().err
+
+
+def test_plain_http_is_refused_without_a_signature(
+    user: Hop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Anyone on the network path could change what it serves"""
+    user.write(PROD + "host_keys_url = 'http://keys.example.com/k.json'\n")
+
+    assert user.refresh() == 1
+
+    assert "http:// URL needs host_keys_signature" in capsys.readouterr().err
+
+
+def test_an_unknown_kind_of_url_is_refused(
+    user: Hop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Rather than guessed at"""
+    user.write(PROD + "host_keys_url = 'ftp://keys.example.com/k.json'\n")
+
+    assert user.refresh() == 1
+
+    assert "host_keys_url must be" in capsys.readouterr().err
+
+
+NAMESPACE = "ssh-hopper-host-keys"
+needs_ssh_keygen = pytest.mark.skipif(
+    shutil.which("ssh-keygen") is None, reason="needs OpenSSH's ssh-keygen"
+)
+
+
+def ssh_key(directory: Path, name: str) -> Path:
+    """Make an SSH key to sign with, and return its private half"""
+    key = directory / name
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+    )
+    return key
+
+
+def ssh_sign(key: Path, path: Path) -> None:
+    """Sign a file as a publisher does, writing <file>.sig"""
+    subprocess.run(
+        ["ssh-keygen", "-q", "-Y", "sign", "-n", NAMESPACE, "-f", str(key)],
+        input=path.read_bytes(),
+        stdout=(path.parent / f"{path.name}.sig").open("wb"),
+        check=True,
+    )
+
+
+def allowed_signers(directory: Path, key: Path) -> Path:
+    """Write an allowed_signers file trusting key to sign published keys"""
+    public = (directory / f"{key.name}.pub").read_text(encoding="utf-8")
+    signers = directory / "allowed_signers"
+    signers.write_text(
+        f'publisher@example.com namespaces="{NAMESPACE}" {public}',
+        encoding="utf-8",
+    )
+    return signers
+
+
+def signed_source(url: Path, signers: Path) -> str:
+    """Return config for a source whose published keys are signed"""
+    return PROD + (
+        f"host_keys_url = '{url}'\n"
+        'host_keys_signature = "ssh"\n'
+        f"host_keys_signers = '{signers}'\n"
+    )
+
+
+@needs_ssh_keygen
+def test_keys_signed_by_an_allowed_signer_are_trusted(
+    user: Hop, tmp_path: Path
+) -> None:
+    """The signature is checked against the signers the user trusts"""
+    key = ssh_key(tmp_path, "publisher")
+    published = publish(
+        tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    ssh_sign(key, published)
+    user.write(signed_source(published, allowed_signers(tmp_path, key)))
+
+    assert user.refresh() == 0
+
+    assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+
+
+@needs_ssh_keygen
+def test_a_file_changed_after_signing_is_refused(
+    user: Hop, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its keys are ignored, and the user told why"""
+    key = ssh_key(tmp_path, "publisher")
+    published = publish(
+        tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    ssh_sign(key, published)
+    publish(published, {"i-0aaaaaaaaaaaaaaa1": [ECDSA]})
+    user.write(signed_source(published, allowed_signers(tmp_path, key)))
+
+    assert user.refresh() == 0
+
+    assert not user.known_host_lines("prod")
+    assert "signature" in capsys.readouterr().err
+
+
+@needs_ssh_keygen
+def test_a_file_signed_by_anyone_else_is_refused(
+    user: Hop, tmp_path: Path
+) -> None:
+    """A valid signature isn't enough: it must be an allowed signer's"""
+    trusted = ssh_key(tmp_path, "publisher")
+    stranger = ssh_key(tmp_path, "stranger")
+    published = publish(
+        tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    ssh_sign(stranger, published)
+    user.write(signed_source(published, allowed_signers(tmp_path, trusted)))
+
+    assert user.refresh() == 0
+
+    assert not user.known_host_lines("prod")
+
+
+needs_gnupg = pytest.mark.skipif(
+    shutil.which("gpg") is None or shutil.which("gpgv") is None,
+    reason="needs GnuPG",
+)
+
+
+def gpg(home: Path, *args: str) -> None:
+    """Run gpg with a home of its own"""
+    subprocess.run(
+        ["gpg", "--batch", "--quiet", "--homedir", str(home), *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def openpgp_key(directory: Path, name: str) -> Path:
+    """Make an OpenPGP signing key in a GnuPG home of its own"""
+    home = directory / name
+    home.mkdir(mode=0o700)
+    gpg(
+        home,
+        "--passphrase",
+        "",
+        "--quick-gen-key",
+        f"{name} <{name}@example.com>",
+        "ed25519",
+        "sign",
+        "never",
+    )
+    return home
+
+
+@needs_gnupg
+def test_keys_signed_with_openpgp_are_trusted(
+    user: Hop, tmp_path: Path
+) -> None:
+    """For admins who already sign with GnuPG, by hand"""
+    home = openpgp_key(tmp_path, "publisher")
+    published = publish(
+        tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    gpg(
+        home,
+        "--armor",
+        "--detach-sign",
+        "-o",
+        f"{published}.asc",
+        str(published),
+    )
+    keyring = tmp_path / "signers.gpg"
+    gpg(home, "--export", "-o", str(keyring))
+    user.write(
+        PROD
+        + f"host_keys_url = '{published}'\n"
+        + 'host_keys_signature = "openpgp"\n'
+        + f"host_keys_signers = '{keyring}'\n"
+    )
+
+    assert user.refresh() == 0
+
+    assert user.known_host_lines("prod") == [f"i-0aaaaaaaaaaaaaaa1 {ED25519}"]
+
+
+@needs_gnupg
+def test_an_openpgp_signature_by_anyone_else_is_refused(
+    user: Hop, tmp_path: Path
+) -> None:
+    """Only the keyring the source names can vouch for the file"""
+    trusted = openpgp_key(tmp_path, "publisher")
+    stranger = openpgp_key(tmp_path, "stranger")
+    published = publish(
+        tmp_path / "keys.json", {"i-0aaaaaaaaaaaaaaa1": [ED25519]}
+    )
+    gpg(
+        stranger,
+        "--armor",
+        "--detach-sign",
+        "-o",
+        f"{published}.asc",
+        str(published),
+    )
+    keyring = tmp_path / "signers.gpg"
+    gpg(trusted, "--export", "-o", str(keyring))
+    user.write(
+        PROD
+        + f"host_keys_url = '{published}'\n"
+        + 'host_keys_signature = "openpgp"\n'
+        + f"host_keys_signers = '{keyring}'\n"
+    )
+
+    assert user.refresh() == 0
+
+    assert not user.known_host_lines("prod")
