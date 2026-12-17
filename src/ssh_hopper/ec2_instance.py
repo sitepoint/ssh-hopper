@@ -3,7 +3,7 @@
 # This file is part of ssh-hopper, licensed under the GNU General Public
 # License, version 3 or (at your option) any later version.  See COPYING.
 
-"""Reading instance data from the AWS EC2 API"""
+"""Reading instance data from the AWS EC2 API, for `list`"""
 
 from __future__ import annotations
 
@@ -18,8 +18,6 @@ import boto3
 import botocore.exceptions
 import botocore.session
 from botocore.utils import JSONFileCache
-
-from ssh_hopper.host_map import HostSettings
 
 if TYPE_CHECKING:
     from mypy_boto3_ec2 import EC2Client
@@ -159,46 +157,3 @@ class EC2Instance:
         ).cache = JSONFileCache(session_cache_dir)
         boto3_session = boto3.Session(botocore_session=session)
         return boto3_session.client("ec2")
-
-    def get_hosts(
-        self,
-        instance_ids: Collection[str] | None = None,
-        states: Collection[str] | None = None,
-    ) -> list[tuple[str, HostSettings]]:
-        """Return each named instance's host name and SSH settings
-
-        Two instances may share a name: both are returned, in order of
-        name, then instance ID.
-        """
-        results: list[tuple[str, HostSettings]] = []
-
-        instances = self.get_instances(instance_ids, states)
-
-        for i_id, i_details in sorted(
-            list(instances.items()),
-            key=lambda kv: (self.natural_sort_key(kv[1]["name"]), kv[0]),
-        ):
-            name = i_details.get("name")
-            address = i_details["private_dns"] or i_details["private_ip"]
-            if name and address:
-                results.append(
-                    (
-                        name,
-                        {
-                            "Hostname": address,
-                            # Private IPs, and so their DNS names, are
-                            # reused when instances are replaced, but
-                            # instance IDs never are.
-                            "HostKeyAlias": i_id,
-                            "_comment": i_id,
-                            "_instance_id": i_id,
-                        },
-                    )
-                )
-        return results
-
-    def get_console_output(self, instance_id: str) -> str:
-        """Return an instance's console output, or "" if there is none"""
-        return self.ec2.get_console_output(InstanceId=instance_id).get(
-            "Output", ""
-        )

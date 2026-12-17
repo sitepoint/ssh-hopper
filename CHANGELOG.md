@@ -10,13 +10,27 @@ geti tools. Changes from those:
 ### Changed
 
 - One `ssh-hopper` command, with `refresh` (spsc) and `list` (geti)
-  subcommands. Files live in `~/.config/ssh-hopper/`.
+  subcommands.
+- A TOML configuration, `~/.config/ssh-hopper/config.toml` and
+  `config.d/*.toml`, of sources: each an AWS account in one or more
+  regions, with filters, instance states and SSH directives of its
+  own. `[[match]]` replaces the addendum file. There is no migration
+  from spsc's INI files.
+- Each source writes `hosts/<source>.conf` and `known_hosts/<source>`,
+  all included with one `Include ~/.config/ssh-hopper/hosts/*.conf`.
+  Removing a source removes its files.
+- `-S NAME` or `$SSH_HOPPER_SOURCE` refreshes only some sources.
+- A source without `aws_profile` must give `aws_account_id`, and any
+  source giving it is skipped, keeping its hosts, when the credentials
+  are for another account.
 - `refresh` writes entries for running and stopped instances only.
 - Failures with a known cause are reported in one line, without a
   traceback.
 
 ### Fixed
 
+- A source's AWS profile is used even when credentials are set in the
+  environment, which used to override every profile.
 - An instance's Name tag can no longer add SSH directives, patterns
   or options: a name that is not letters, digits, dots, hyphens and
   underscores is left out, with a warning.

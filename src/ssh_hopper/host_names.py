@@ -13,47 +13,66 @@ the entry to every host the user connects to.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Mapping
+from typing import NamedTuple
 
-from ssh_hopper.host_map import HostMap, HostSettings
+from ssh_hopper.providers import Instance
 
 # What a host name may hold: no whitespace, no SSH pattern characters
 # (* ? ! ,), and no leading - that ssh could read as an option.
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+class Candidate(NamedTuple):
+    """A host that may be written: its name, instance and source"""
+
+    name: str
+    instance: Instance
+    source: str
+
+
 def select_hosts(
-    candidates: Iterable[tuple[str, HostSettings]],
-) -> tuple[HostMap, list[str]]:
+    candidates: list[Candidate], reserved: Mapping[str, str] | None = None
+) -> tuple[list[Candidate], list[str]]:
     """Return the hosts safe to write, and a warning for each left out
 
     When instances share a name, none of them can be told to be the one
     the user means, and any one of them could have been named to take
-    another's place, so all of them are left out.
+    another's place, so all of them are left out.  So is an instance
+    named as a host in reserved (by name, the source it belongs to): one
+    written by an earlier refresh of a source not refreshed this time.
     """
-    hosts: HostMap = {}
-    warnings = []
-    candidates = list(candidates)
+    reserved = reserved or {}
     owners: dict[str, list[str]] = {}
-    for name, settings in candidates:
-        owners.setdefault(name, []).append(str(settings["_instance_id"]))
-    for name, settings in candidates:
-        if len(owners[name]) > 1:
+    for candidate in candidates:
+        owners.setdefault(candidate.name, []).append(
+            candidate.instance.instance_id
+        )
+    selected = []
+    warnings = []
+    for candidate in candidates:
+        instance_id = candidate.instance.instance_id
+        if not SAFE_NAME.fullmatch(candidate.name):
+            warnings.append(
+                f"skipping instance {instance_id}: its name "
+                f"{candidate.name!r} is not a safe host name"
+            )
+        elif len(owners[candidate.name]) > 1:
             others = ", ".join(
                 owner
-                for owner in owners[name]
-                if owner != settings["_instance_id"]
+                for owner in owners[candidate.name]
+                if owner != instance_id
             )
             warnings.append(
-                f"skipping instance {settings['_instance_id']}: "
-                f"{others} has the name {name!r} too"
+                f"skipping instance {instance_id}: {others} has the name "
+                f"{candidate.name!r} too"
             )
-            continue
-        if not SAFE_NAME.fullmatch(name):
+        elif candidate.name in reserved:
             warnings.append(
-                f"skipping instance {settings['_instance_id']}: its name "
-                f"{name!r} is not a safe host name"
+                f"skipping instance {instance_id}: source "
+                f"{reserved[candidate.name]} already has a host named "
+                f"{candidate.name!r}"
             )
-            continue
-        hosts[name] = settings
-    return hosts, warnings
+        else:
+            selected.append(candidate)
+    return selected, warnings

@@ -21,38 +21,41 @@ pipx install .
 ## Usage
 
 ```
-ssh-hopper refresh    # write ~/.config/ssh-hopper/ssh_config
+ssh-hopper refresh    # write ~/.config/ssh-hopper/hosts/<source>.conf for each source
 ssh-hopper list       # print a table of instances
 ```
 
-`refresh` reads `~/.config/ssh-hopper/config`, an INI file with a
-section for each AWS profile to read instances from. Its keys are SSH
-directives added to every host in that account:
+`refresh` reads `~/.config/ssh-hopper/config.toml` (or under
+`$XDG_CONFIG_HOME`), and any `config.d/*.toml` beside it. Each
+`[[source]]` is somewhere to find instances: an AWS account, reached
+through a profile, in one or more regions.
 
-```ini
-[DEFAULT]
-User = admin
+```toml
+[ssh]                       # directives for every host
+User = "admin"
 
-[prod]
-ProxyJump = 192.0.2.10
+[[source]]
+name = "prod"
+aws_profile = "prod"
+regions = ["us-east-1", "eu-west-1"]   # default: the profile's region
 
-[staging]
-ProxyJump = 192.0.2.20
+[source.ssh]                # directives for this source's hosts
+ProxyJump = "192.0.2.10"
+
+[[match]]                   # directives for hosts matching a pattern
+pattern = 'db[0-9]+\..*'
+ssh = { ForwardAgent = false }
 ```
 
 Then add this line to the top of `~/.ssh/config`:
 
 ```
-Include ~/.config/ssh-hopper/ssh_config
+Include ~/.config/ssh-hopper/hosts/*.conf
 ```
 
-An optional `~/.config/ssh-hopper/addendum` adds directives to the hosts
-whose names match each section's regular expression:
-
-```ini
-[db[0-9]+\..*]
-ForwardAgent = no
-```
+Deleting a source from the config deletes its files at the next
+refresh. `-S NAME`, or `$SSH_HOPPER_SOURCE`, refreshes only some
+sources; the others keep their hosts from before.
 
 ## History
 

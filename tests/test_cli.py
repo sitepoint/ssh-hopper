@@ -5,30 +5,18 @@
 
 """Tests for the ssh-hopper command line as a whole."""
 
-import sys
-
 import pytest
-from conftest import UseEC2
+from conftest import Hop, UseEC2
 from fakes import FakeEC2Client, make_instance
 
-from ssh_hopper import __version__, cli
-
-
-def run_cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> int | str | None:
-    """Run ssh-hopper with args, and return its exit status"""
-    monkeypatch.setattr(sys, "argv", ["ssh-hopper", *args])
-    try:
-        cli.main()
-    except SystemExit as exit_:
-        return exit_.code
-    return 0
+from ssh_hopper import __version__
 
 
 def test_without_a_command_it_prints_usage_and_fails(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    hop: Hop, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """As git does, a bare command shows what it can do"""
-    status = run_cli(monkeypatch)
+    status = hop.cli()
 
     assert status not in (0, None)
     output = capsys.readouterr()
@@ -37,17 +25,17 @@ def test_without_a_command_it_prints_usage_and_fails(
 
 
 def test_version_prints_the_version(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    hop: Hop, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """--version names the program and its version"""
-    status = run_cli(monkeypatch, "--version")
+    status = hop.cli("--version")
 
     assert status == 0
     assert capsys.readouterr().out == f"ssh-hopper {__version__}\n"
 
 
 def test_list_prints_a_table_of_instances(
-    monkeypatch: pytest.MonkeyPatch,
+    hop: Hop,
     capsys: pytest.CaptureFixture[str],
     use_ec2: UseEC2,
 ) -> None:
@@ -65,7 +53,7 @@ def test_list_prints_a_table_of_instances(
         )
     )
 
-    status = run_cli(monkeypatch, "list")
+    status = hop.cli("list")
 
     assert status == 0
     header, _rule, *rows = capsys.readouterr().out.splitlines()

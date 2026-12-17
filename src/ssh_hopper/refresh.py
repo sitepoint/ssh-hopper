@@ -3,236 +3,264 @@
 # This file is part of ssh-hopper, licensed under the GNU General Public
 # License, version 3 or (at your option) any later version.  See COPYING.
 
-"""ssh-hopper refresh: write an SSH configuration for every EC2 instance
+"""ssh-hopper refresh: write an SSH configuration for each source
 
-Writes to `~/.config/ssh-hopper/ssh_config` by default, which can be
-referenced by adding the following line to the top of your usual
-~/.ssh/config file:
+Each source's hosts are written to hosts/<source>.conf in the config
+directory (~/.config/ssh-hopper by default), and the host keys read
+from its instances' consoles to known_hosts/<source>.  One line at the
+top of ~/.ssh/config includes them all:
 
-Include ~/.config/ssh-hopper/ssh_config
+    Include ~/.config/ssh-hopper/hosts/*.conf
 """
 
 import argparse
 import os
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
 
 import botocore.exceptions
 
-from ssh_hopper.actions import write_ssh_config
-from ssh_hopper.addendum_config import AddendumConfig
-from ssh_hopper.ec2_instance import EC2Instance
+from ssh_hopper.config import Config, Source, default_directory, load
 from ssh_hopper.errors import HopperError
+from ssh_hopper.files import write_private
 from ssh_hopper.host_keys import (
     parse_console_host_keys,
     read_known_hosts,
     write_known_hosts,
 )
-from ssh_hopper.host_map import (
-    CaseSensitiveConfigParser,
-    HostMap,
-    HostSettings,
-)
-from ssh_hopper.host_names import select_hosts
+from ssh_hopper.host_names import Candidate, select_hosts
+from ssh_hopper.providers import Provider, SkipSource, for_source
 
-
-class Candidate(NamedTuple):
-    """A host that may be written, and the account it was found in"""
-
-    name: str
-    settings: HostSettings
-    source: EC2Instance
-
-
-# Instances in other states can't be connected to, and a stopped one can
-# at least be started.
-REFRESH_STATES = ("running", "stopped")
-
-CONFIG_FILES: dict[str, dict[str, Any]] = {
-    "config": {
-        "mode": "r",
-        "short_opt": "c",
-        "path": "~/.config/ssh-hopper/config",
-        "help": "ssh-hopper configuration file (default: %(default)s)",
-    },
-    "addendum": {
-        "mode": "r",
-        "short_opt": "a",
-        "path": "~/.config/ssh-hopper/addendum",
-        "help": (
-            "Additional host-specific configuration to include "
-            "(default: %(default)s)"
-        ),
-        "optional": True,
-    },
-    "ssh_config": {
-        "mode": "w",
-        "short_opt": "s",
-        "path": "~/.config/ssh-hopper/ssh_config",
-        "help": "SSH configuration file to write to (default %(default)s)",
-    },
-    "known_hosts": {
-        "mode": "w",
-        "short_opt": "k",
-        "path": "~/.config/ssh-hopper/known_hosts",
-        "help": (
-            "File to write host keys read from EC2 console output to "
-            "(default %(default)s)"
-        ),
-    },
-}
+HOST_LINE = re.compile(r"Host (\S+)$")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the refresh subcommand's arguments to parser"""
     parser.add_argument(
-        "-P",
-        "--profile",
+        "-d",
+        "--directory",
+        type=Path,
         default=None,
-        help="AWS session profile name",
+        help=(
+            "the config directory, holding config.toml "
+            "(default: ~/.config/ssh-hopper)"
+        ),
     )
-    for arg, arg_opts in CONFIG_FILES.items():
-        parser.add_argument(
-            f"-{arg_opts['short_opt']}",
-            f"--{arg.replace('_', '-')}",
-            type=Path,
-            default=Path(arg_opts["path"]),
-            help=arg_opts["help"],
-        )
+    parser.add_argument(
+        "-S",
+        "--source",
+        action="append",
+        dest="sources",
+        metavar="NAME",
+        help=(
+            "refresh only this source; may be given more than once "
+            "(default: $SSH_HOPPER_SOURCE, a comma-separated list, or "
+            "else every source)"
+        ),
+    )
 
 
-def check_readable(path: Path, optional: bool = False) -> bool:
-    """Check a given path is readable, and return whether it exists"""
+def chosen_sources(config: Config, names: Iterable[str]) -> list[Source]:
+    """Return the sources named, or every source when none are"""
+    names = list(names)
+    if not names:
+        return list(config.sources)
+    known = {source.name: source for source in config.sources}
+    for name in names:
+        if name not in known:
+            raise HopperError(f"no source is named {name!r}")
+    return [known[name] for name in dict.fromkeys(names)]
+
+
+def source_names(args: argparse.Namespace) -> list[str]:
+    """Return the sources asked for with -S, or $SSH_HOPPER_SOURCE"""
+    if args.sources:
+        return list(args.sources)
+    from_environment = os.environ.get("SSH_HOPPER_SOURCE", "")
+    return [
+        name.strip() for name in from_environment.split(",") if name.strip()
+    ]
+
+
+def written_hosts(path: Path) -> list[str]:
+    """Return the hosts in a hosts file an earlier refresh wrote"""
     if not path.exists():
-        if optional:
-            return False
-        raise HopperError(f"cannot find {path}")
-    if not path.is_file():
-        raise HopperError(f"{path} is not a file")
-    if not os.access(path, os.R_OK):
-        raise HopperError(f"cannot read {path}")
-    return True
+        return []
+    return [
+        match.group(1)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if (match := HOST_LINE.match(line))
+    ]
 
 
-def resolve_paths(args: argparse.Namespace) -> None:
-    """Expand the file arguments, and check the ones to be read"""
-    for arg, arg_opts in CONFIG_FILES.items():
-        path = getattr(args, arg).expanduser()
-        setattr(args, arg, path)
-        if "r" in arg_opts["mode"]:
-            if not check_readable(path, bool(arg_opts.get("optional"))):
-                setattr(args, arg, None)
+@dataclass
+class Refresh:
+    """One source being refreshed"""
+
+    source: Source
+    provider: Provider
+    candidates: list[Candidate] = field(default_factory=list)
 
 
-def parse_config(path: Path) -> CaseSensitiveConfigParser:
-    """Parse the configuration file"""
-    config = CaseSensitiveConfigParser()
-    config.read(path)
-    config.check_values()
-    return config
+def warn(message: str) -> None:
+    """Tell the user about something left out, and carry on"""
+    print(f"ssh-hopper: warning: {message}", file=sys.stderr)
 
 
-def add_host_keys(
-    ec2_instances: EC2Instance,
-    host_ip_map: HostMap,
-    known_host_keys: Mapping[str, list[str]],
-    host_keys: dict[str, list[str]],
-    known_hosts_path: Path,
-) -> None:
-    """Collect each host's keys into host_keys, and point SSH at them
+def gather(sources: list[Source]) -> list[Refresh]:
+    """Ask each source for its instances; leave out any that skip"""
+    refreshes = []
+    for source in sources:
+        provider = for_source(source)
+        try:
+            instances = provider.instances()
+        except SkipSource as reason:
+            print(
+                f"ssh-hopper: skipping source {source.name}: {reason}; "
+                "keeping its hosts from before",
+                file=sys.stderr,
+            )
+            continue
+        refreshes.append(
+            Refresh(
+                source,
+                provider,
+                [
+                    Candidate(instance.name, instance, source.name)
+                    for instance in instances
+                    if instance.name and instance.address
+                ],
+            )
+        )
+    return refreshes
 
-    An instance's host keys never change, and cloud-init prints them to
-    the console only on the instance's first boot, so keys already in
-    known_host_keys are kept rather than read again.
+
+def host_keys_for(
+    refresh: Refresh, selected: list[Candidate], known_hosts: Path
+) -> dict[str, list[str]]:
+    """Return the host keys of a source's selected hosts
+
+    Keys already known are kept: cloud-init prints them to the console
+    only on an instance's first boot.  Keys of instances the source no
+    longer has are dropped.
     """
+    known = read_known_hosts(known_hosts)
+    keys: dict[str, list[str]] = {}
     console_readable = True
-    for settings in host_ip_map.values():
-        instance_id = str(settings["_instance_id"])
-        keys = known_host_keys.get(instance_id)
-        if not keys and console_readable:
+    for candidate in selected:
+        instance_id = candidate.instance.instance_id
+        found = known.get(instance_id)
+        if not found and console_readable:
             try:
-                keys = parse_console_host_keys(
-                    ec2_instances.get_console_output(instance_id)
+                found = parse_console_host_keys(
+                    refresh.provider.console_output(candidate.instance)
                 )
-            except botocore.exceptions.ClientError as err:
-                print(
-                    f"Warning: cannot read host keys from the console: {err}",
-                    file=sys.stderr,
+            except botocore.exceptions.ClientError as error:
+                warn(
+                    f"cannot read host keys from source "
+                    f"{refresh.source.name}'s consoles: {error}"
                 )
                 console_readable = False
-        if keys:
-            host_keys[instance_id] = keys
-            settings["GlobalKnownHostsFile"] = known_hosts_path
+        if found:
+            keys[instance_id] = found
+    return keys
 
 
-def gather_candidates(
-    config: CaseSensitiveConfigParser, profile: str | None
-) -> list[Candidate]:
-    """Return the hosts of every profile, or of the one named"""
-    candidates: list[Candidate] = []
-    for section in config.sections():
-        if profile and profile != section:
-            continue
-        ec2_instances = EC2Instance(profile=section)
-        for name, settings in ec2_instances.get_hosts(states=REFRESH_STATES):
-            settings.update(config[section])
-            candidates.append(Candidate(name, settings, ec2_instances))
-    return candidates
+def host_entry(
+    config: Config,
+    source: Source,
+    candidate: Candidate,
+    known_hosts: Path | None,
+) -> str:
+    """Return the Host block for one host"""
+    instance = candidate.instance
+    directives = {
+        "Hostname": instance.address,
+        # Private IPs, and so their DNS names, are reused when instances
+        # are replaced, but instance IDs never are.
+        "HostKeyAlias": instance.instance_id,
+    }
+    if known_hosts is not None:
+        directives["GlobalKnownHostsFile"] = str(known_hosts)
+    directives.update(config.ssh)
+    directives.update(source.ssh)
+    for match in config.matches:
+        if match.pattern.fullmatch(candidate.name):
+            directives.update(match.ssh)
+    lines = [f"# {instance.instance_id}", f"Host {candidate.name}"]
+    lines.extend(f"  {key} {value}" for key, value in directives.items())
+    return "".join(f"{line}\n" for line in lines)
 
 
-def by_source(
-    candidates: list[Candidate], hosts: HostMap
-) -> dict[EC2Instance, HostMap]:
-    """Group the selected hosts by the account each was found in"""
-    grouped: dict[EC2Instance, HostMap] = {}
-    for candidate in candidates:
-        if hosts.get(candidate.name) is candidate.settings:
-            grouped.setdefault(candidate.source, {})[
-                candidate.name
-            ] = candidate.settings
-    return grouped
+def write_source(
+    config: Config, refresh: Refresh, selected: list[Candidate]
+) -> None:
+    """Write a source's hosts file and known hosts file"""
+    name = refresh.source.name
+    known_hosts = config.known_hosts_directory / name
+    keys = host_keys_for(refresh, selected, known_hosts)
+    config.known_hosts_directory.mkdir(parents=True, exist_ok=True)
+    write_known_hosts(known_hosts, keys)
+    entries = [
+        host_entry(
+            config,
+            refresh.source,
+            candidate,
+            known_hosts if candidate.instance.instance_id in keys else None,
+        )
+        for candidate in selected
+    ]
+    config.hosts_directory.mkdir(parents=True, exist_ok=True)
+    write_private(
+        config.hosts_directory / f"{name}.conf",
+        f"# Written by ssh-hopper for source {name}, and rewritten on "
+        "each refresh.\n\n" + "\n".join(entries),
+    )
+
+
+def remove_unconfigured(config: Config) -> None:
+    """Delete the files of sources no longer in the config"""
+    configured = {source.name for source in config.sources}
+    if config.hosts_directory.is_dir():
+        for path in config.hosts_directory.glob("*.conf"):
+            if path.stem not in configured:
+                path.unlink()
+    if config.known_hosts_directory.is_dir():
+        for path in config.known_hosts_directory.iterdir():
+            if path.is_file() and path.name not in configured:
+                path.unlink()
 
 
 def run(args: argparse.Namespace) -> None:
-    """Write the SSH configuration and known hosts files"""
+    """Write each source's SSH configuration and known hosts file"""
+    config = load(args.directory or default_directory())
+    sources = chosen_sources(config, source_names(args))
+    refreshes = gather(sources)
 
-    resolve_paths(args)
-    config = parse_config(args.config)
-    if args.profile and args.profile not in config.sections():
-        raise HopperError(
-            f"{args.config} has no section for profile '{args.profile}'"
+    # Names are checked across every source, including those not
+    # refreshed this time, whose hosts from before are kept.
+    refreshed = {refresh.source.name for refresh in refreshes}
+    reserved = {
+        host: source.name
+        for source in config.sources
+        if source.name not in refreshed
+        for host in written_hosts(
+            config.hosts_directory / f"{source.name}.conf"
         )
-
-    # Every profile's hosts are gathered first, so that names can be
-    # checked across all of them before anything more is asked of AWS.
-    candidates = gather_candidates(config, args.profile)
-    host_ssh_configs, warnings = select_hosts(
-        (candidate.name, candidate.settings) for candidate in candidates
+    }
+    selected, warnings = select_hosts(
+        [c for refresh in refreshes for c in refresh.candidates], reserved
     )
     for warning in warnings:
-        print(f"ssh-hopper: warning: {warning}", file=sys.stderr)
+        warn(warning)
 
-    known_host_keys = read_known_hosts(args.known_hosts)
-    # Instance IDs do not say which account they belong to, so only a run
-    # covering every account can tell which instances have gone.
-    host_keys = dict(known_host_keys) if args.profile else {}
-    # Keys are read only for the hosts selected.
-    for ec2_instances, hosts in by_source(
-        candidates, host_ssh_configs
-    ).items():
-        add_host_keys(
-            ec2_instances,
-            hosts,
-            known_host_keys,
-            host_keys,
-            args.known_hosts,
+    for refresh in refreshes:
+        write_source(
+            config,
+            refresh,
+            [c for c in selected if c.source == refresh.source.name],
         )
-
-    if args.addendum:
-        AddendumConfig(args.addendum).add_addendum_to_host_map(
-            host_ssh_configs
-        )
-    write_known_hosts(args.known_hosts, host_keys)
-    write_ssh_config(host_ssh_configs, args.ssh_config)
+    remove_unconfigured(config)

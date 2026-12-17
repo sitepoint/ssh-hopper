@@ -168,3 +168,12 @@ max-line-length = 79
 [tool.pytest.ini_options]
 # The tests share fakes.py and conftest.py, imported by bare name.
 pythonpath = ["tests"]
+
+[tool.pylint.design]
+# A source's settings, and the fake AWS account the tests use, are plain
+# records with a field per setting; splitting them would only scatter
+# them.
+max-attributes = 12
+# The tests' fake AWS clients offer only the methods ssh-hopper calls,
+# often just one.
+min-public-methods = 1
