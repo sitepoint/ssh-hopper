@@ -23,8 +23,13 @@ column is the tag as it is, before any template, check or override:
 ## The pager
 
 On a terminal, the table goes through a pager, as git's and systemd's
-output does: `$SSH_HOPPER_PAGER`, else `$PAGER`, else `less -FRSX`
-(which quits at once if the table fits the screen), else `more`. It is
-run by the shell, so it may have arguments. Setting either variable to
+output does: `$SSH_HOPPER_PAGER`, else `$PAGER`, else `less`, else
+`more`. It is run by the shell, so it may have arguments.
+
+Unless `$LESS` is set, the pager is given `LESS=FRSX`, as git gives it
+`LESS=FRX`, so `less` quits at once when the table fits the screen,
+keeps colours, cuts long lines rather than wrapping them, and leaves
+the table on the screen when it quits. Set `$LESS` to choose otherwise;
+`more` quits at once when the table fits whatever it is given. Setting either variable to
 `cat`, or to nothing, turns the pager off, as does `--no-pager`. Output
 to anything but a terminal, such as a pipe, never goes through one.
