@@ -5,6 +5,6 @@
 
 """Run ssh-hopper as `python -m ssh_hopper`"""
 
-from ssh_hopper.cli import main
+from ssh_hopper.entry import main
 
 main()

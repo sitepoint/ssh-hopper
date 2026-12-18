@@ -41,11 +41,6 @@ from ssh_hopper.publishing import check_age, fetch
 HOST_LINE = re.compile(r"Host (\S+)$")
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add the refresh subcommand's arguments to parser"""
-    options.add_arguments(parser, "refresh")
-
-
 def written_hosts(path: Path) -> list[str]:
     """Return the hosts in a hosts file an earlier refresh wrote"""
     if not path.exists():

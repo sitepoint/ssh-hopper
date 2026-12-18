@@ -44,8 +44,34 @@ From a checkout, `pipx install .`. With Nix, the flake provides the
 package, for `nix run github:sitepoint/ssh-hopper -- refresh` or as an
 input to a NixOS or home-manager configuration.
 
-ssh-hopper needs Python 3.11 or newer, and boto3. Checking signed keys
-needs OpenSSH's `ssh-keygen`, or GnuPG's `gpgv`.
+ssh-hopper needs Python 3.11 or newer, boto3 and argcomplete. Checking
+signed keys needs OpenSSH's `ssh-keygen`, or GnuPG's `gpgv`.
+
+### Shell completion
+
+Tab completes commands, options, and the sources in your config for
+`-S`. The Nix package installs completion for bash, zsh and fish, so
+it needs nothing more. Otherwise, write
+[argcomplete](https://kislyuk.github.io/argcomplete/)'s script for your
+shell once, where the shell looks for completions. The script runs
+`ssh-hopper` by name, so it keeps working across upgrades:
+
+```bash
+# bash, with the bash-completion package
+pipx run --spec argcomplete register-python-argcomplete ssh-hopper \
+    > ~/.local/share/bash-completion/completions/ssh-hopper
+
+# zsh, into a directory on $fpath, before compinit runs
+pipx run --spec argcomplete register-python-argcomplete --shell zsh \
+    ssh-hopper > ~/.zfunc/_ssh-hopper
+
+# fish
+pipx run --spec argcomplete register-python-argcomplete --shell fish \
+    ssh-hopper > ~/.config/fish/completions/ssh-hopper.fish
+```
+
+With uv, use `uvx --from argcomplete register-python-argcomplete` in
+place of `pipx run --spec argcomplete register-python-argcomplete`.
 
 ## Quick start
 

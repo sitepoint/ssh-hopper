@@ -9,6 +9,9 @@ geti tools. Changes from those:
 
 ### Changed
 
+- Tab completes commands, options, directories for `-d` and the
+  configured sources for `-S`, through argcomplete, without loading
+  boto3. The Nix package installs completion for bash, zsh and fish.
 - `contrib/` holds an AWS Lambda function and CloudFormation template
   that publish an account's host keys to S3 on a schedule, and a
   systemd user timer that refreshes hourly.

@@ -3,6 +3,12 @@ created-by = "uv"
 requires-python = ">=3.13"
 
 [[packages]]
+name = "argcomplete"
+version = "3.9.1"
+sdist = { url = "https://files.pythonhosted.org/packages/5b/cb/cfe53c9a30fdd57bc0bf69b8b25cf3f7b136e871ea381282cf8a77c3da3d/argcomplete-3.9.1.tar.gz", upload-time = 2026-12-10T16:57:42Z, size = 84145, hashes = { sha256 = "d69812b827ca8e5fb8fdac2c2732660f23bc5aa79ff2311379ae4d0c547abbe0" } }
+wheels = [{ url = "https://files.pythonhosted.org/packages/2c/77/2beca712cbe28d13c3f5a67abcd83e0903727bdd45b2a3c9a2506bab8bd3/argcomplete-3.9.1-py3-none-any.whl", upload-time = 2026-12-10T16:57:41Z, size = 45777, hashes = { sha256 = "5bb5a4babbc5d57d2a5a935a3fd2f544f81085ef0102ef47be573f88b5ac2b21" } }]
+
+[[packages]]
 name = "ast-serialize"
 version = "0.13.1"
 sdist = { url = "https://files.pythonhosted.org/packages/21/d5/5dc1ee8a80c3b20a0b63c61b43ba6bc53517faecd1def47bcd752d22268e/ast_serialize-0.13.1.tar.gz", upload-time = 2026-10-17T00:04:17Z, size = 955137, hashes = { sha256 = "401cc84e8888d4d76f2c8d296fa006ed1a5ff993b6aff90dd777c03973efd025" } }

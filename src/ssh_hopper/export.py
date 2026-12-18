@@ -20,23 +20,6 @@ from ssh_hopper.host_keys import read_known_hosts
 from ssh_hopper.publishing import FORMAT_VERSION
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add the export-keys subcommand's arguments to parser"""
-    options.add_arguments(parser, "export")
-    parser.add_argument(
-        "--format",
-        choices=("json", "toml"),
-        default="json",
-        help="the file format (default: %(default)s)",
-    )
-    parser.add_argument(
-        "-o",
-        "--output",
-        metavar="FILE",
-        help="where to write the keys (default: standard output)",
-    )
-
-
 def toml_string(value: str) -> str:
     """Return value as a TOML string: JSON's quoting is TOML's too"""
     return json.dumps(value, ensure_ascii=True)

@@ -74,12 +74,13 @@ that only moved a lock, bring an existing environment up to date with
 
 ## Nix
 
-`flake.nix` builds the package from nixpkgs' boto3 and runs the tests
-as part of the build:
+`flake.nix` builds the package from nixpkgs' boto3 and argcomplete,
+runs the tests as part of the build, and installs the completion
+scripts for bash, zsh and fish:
 
 ```bash
 nix build              # ./result/bin/ssh-hopper
-nix flake check        # the same build, as a check
+nix flake check        # the same build, and bash completion tried out
 nix develop            # a shell with hatch
 nix flake update       # move to the latest nixpkgs on the release branch
 ```
